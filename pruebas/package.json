@@ -1,0 +1,12 @@
+{
+  "name": "pruebas-datos-maestros",
+  "private": true,
+  "scripts": {
+    "preparar": "npm install",
+    "simuladas": "node pagina.js && node sap-simulado.js",
+    "sap": "node sap-real.js"
+  },
+  "dependencies": {
+    "playwright": "^1.56.0"
+  }
+}

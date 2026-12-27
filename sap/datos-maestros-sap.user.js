@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Datos Maestros · Enviar desde SAP
 // @namespace    datos-maestros
-// @version      1.1.0
+// @version      1.2.0
 // @description  Al exportar un reporte en SAP Fiori, lo envía solo a Datos Maestros: sin guardar el archivo ni volver a cargarlo.
 // @match        *://*/sap/bc/*
 // @match        https://listas-de-materiales.vercel.app/*
@@ -276,6 +276,17 @@
         return salida;
       };
     }
+    // El marco de SAP GUI pasa directo a la dirección del archivo (location.href = …).
+    if(W.navigation && /webgui/i.test(location.pathname)) W.navigation.addEventListener('navigate', function(ev){
+      var u = ev.destination.url;
+      if(ev.hashChange || dejarPasar) return;
+      if(!activo() || !ev.cancelable || ev.formData || !direccionDeArchivo(u)){ anotar('cambio de dirección sin atrapar', { url:ruta(u) }); return; }
+      ev.preventDefault();
+      procesar('cambio de dirección', nombreDe(u), function(){ return bajar(u); }, function(b){
+        if(b) return guardar(b, nombreDe(u));
+        dejarPasar = true; W.location.href = u; setTimeout(function(){ dejarPasar = false; }, 0);
+      });
+    });
     // Un formulario no se repite nunca (podría ejecutar algo dos veces en SAP): solo se anota.
     var mandar = W.HTMLFormElement.prototype.submit;
     W.HTMLFormElement.prototype.submit = function(){ anotar('formulario', { url:ruta(this.action), destino:String(this.target).slice(0, 40) }); return mandar.apply(this, arguments); };

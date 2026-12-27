@@ -1,0 +1,2 @@
+# Los .bat se guardan tal cual, con saltos de linea de Windows.
+*.bat -text

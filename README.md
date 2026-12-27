@@ -159,6 +159,9 @@ esperan `window.__auth.listo`.
   valores escritos ni el contenido. Sirve para ajustar el script sin entrar a SAP.
 - Al cambiarlo hay que **subir `@version`** para que Tampermonkey lo actualice
   solo.
+- Pruebas en `pruebas/` (no se publican): con SAP y base simulados
+  (`npm run simuladas`) y con un Chrome visible contra el SAP real
+  (`npm run sap`). El estado y lo que falta están en `pruebas/CONTINUAR.md`.
 
 ### Guardado en Supabase y fechas
 - Todas las cargas insertan con `window.__sbInsertAll(tabla, filas, onAvance)`:

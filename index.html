@@ -12,7 +12,22 @@
      dígitos salen con cero liso y las letras siguen siendo de IBM Plex Mono. -->
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Mono:wght@400;500;600&text=0123456789&display=swap" rel="stylesheet">
 <link rel="preconnect" href="https://wjlryrqkcnvjlrdibzol.supabase.co" crossorigin>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- La librería de inicio de sesión se sirve desde este mismo sitio y con versión fija. Antes
+     venía de cdn.jsdelivr.net con "@2" (siempre la última): si esa CDN no respondía, la
+     bloqueaba la red, un antivirus o una extensión, o publicaban una versión con problemas,
+     el login mostraba "No se pudo cargar el servicio de inicio de sesión" y nadie podía
+     entrar. Si la copia local tampoco llegara, se prueban dos CDN con la MISMA versión. -->
+<script src="vendor/supabase-js-2.120.1.js"></script>
+<script>
+if(!(window.supabase && window.supabase.createClient)){
+  document.write('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"><\/script>');
+}
+</script>
+<script>
+if(!(window.supabase && window.supabase.createClient)){
+  document.write('<script src="https://unpkg.com/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"><\/script>');
+}
+</script>
 <script>
 /* Las dos librerías de Excel pesan ~2 MB juntas y solo hacen falta al importar o exportar
    un archivo. Traerlas en el arranque retrasaba la primera pantalla y, en un móvil con
@@ -25,9 +40,11 @@
    global XLSX con el soporte de estilos (fill, font, border y comentarios de celda) que
    usan los exportadores; al revés, la versión sin estilos sería la que quedara vigente. */
 window.__cargarXLSX = (function(){
+  // Cada librería: primero la copia de este mismo sitio (carpeta vendor/) y, solo si no
+  // llega, la CDN de siempre con la misma versión.
   var FUENTES = [
-    'https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js',
-    'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js'
+    ['vendor/xlsx-0.20.1.full.min.js', 'https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js'],
+    ['vendor/xlsx-js-style-1.2.0.bundle.js', 'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js']
   ];
   var promesa = null;
   function inyectar(src){
@@ -45,8 +62,12 @@ window.__cargarXLSX = (function(){
     // a inyectar nada: se resuelve al momento.
     if(window.XLSX && window.XLSX.utils) return Promise.resolve();
     if(promesa) return promesa;
-    promesa = FUENTES.reduce(function(cadena, src){
-      return cadena.then(function(){ return inyectar(src); });
+    promesa = FUENTES.reduce(function(cadena, alternativas){
+      return cadena.then(function(){
+        return alternativas.slice(1).reduce(function(intento, src){
+          return intento.catch(function(){ return inyectar(src); });
+        }, inyectar(alternativas[0]));
+      });
     }, Promise.resolve());
     // Un fallo de red no debe dejar la promesa rechazada para siempre: se descarta para
     // que el siguiente intento del usuario vuelva a probar.
@@ -3134,7 +3155,7 @@ function formatFechaHoraCorta(d){
   (async function(){
     if(!auth){
       mostrarFormulario();
-      mostrarError('No se pudo cargar el servicio de inicio de sesión. Revisa tu conexión y recarga la página.');
+      mostrarError('No se pudo cargar el servicio de inicio de sesión. Recarga la página con Ctrl+F5; si sigue igual, revisa tu conexión o si un antivirus o una extensión del navegador está bloqueando la página.');
       return;
     }
     try{

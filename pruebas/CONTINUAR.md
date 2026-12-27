@@ -35,23 +35,30 @@ llene los filtros y exporte solo.
 
 ## Cómo probar en el SAP real
 
-En Windows, doble clic en `pruebas/abrir-sap.bat` (prepara lo que falta y abre la ventana con el
-Chrome o Edge instalado, en un perfil aparte). O bien,
-con Node 18 o superior:
+**Lo hace Claude; a la persona solo se le pide iniciar sesión en SAP.** No darle listas de pasos ni
+pedirle que instale o ejecute cosas si Claude puede hacerlo. No pedirle nunca la contraseña.
 
-```
-cd pruebas
-npm run preparar
-npm run sap
-```
+Usar lo primero que esté disponible:
 
-Se abre un Chrome visible con el script ya puesto. **La persona inicia sesión en esa ventana**: no
-hay que pedirle la contraseña ni escribirla en ningún lado. Datos Maestros usa ahí una base simulada,
-así que nada llega a los datos reales. Todo queda en `pruebas/salida/`.
+1. **Claude en Chrome o el navegador interno de la app.** Abrir SAP, esperar a que la persona inicie
+   sesión y exportar los reportes. La dirección se le pide una vez y no se guarda en el repositorio.
+   Ahí no está el script: sirve para ver por qué vía sale cada archivo (peticiones de red al exportar)
+   y los identificadores de campos y botones dentro del marco de SAP GUI.
+2. **El Chrome de pruebas**, si la sesión corre en la computadora de la persona. Trae el script puesto
+   y una base simulada, así que nada llega a los datos reales:
 
-Para manejar esa ventana desde otro programa, abrirla con `node sap-real.js --control` y conectarse
-con `chromium.connectOverCDP('http://127.0.0.1:9333')`. Usarlo solo mientras se prueba: mientras está
-abierta, cualquier programa del equipo puede usar esa sesión de SAP.
+   ```
+   cd pruebas
+   npm run preparar
+   node sap-real.js <dirección de SAP> --control
+   ```
+
+   Se abre una ventana para que la persona inicie sesión, y Claude la maneja con
+   `chromium.connectOverCDP('http://127.0.0.1:9333')`. Todo queda en `pruebas/salida/`. Cerrarla al
+   terminar: mientras está abierta, cualquier programa del equipo puede usar esa sesión de SAP.
+   La persona también puede abrirla sola con doble clic en `pruebas/abrir-sap.bat`.
+
+Una sesión en la nube sin navegador conectado no puede hacer ninguna de las dos.
 
 ## Reglas
 

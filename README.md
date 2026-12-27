@@ -125,6 +125,22 @@ esperan `window.__auth.listo`.
   con la clave pública (también las usa `/api/arbol`). Cerrarlas de verdad
   requeriría reglas RLS en Supabase y ajustar `/api/arbol`.
 
+### Lectura al abrir y copia en el navegador
+- Al abrir se pide solo la **firma** de cada tabla (`__sbFirma`: cantidad de
+  filas, último id y `carga_id`). Si coincide con la copia guardada en este
+  navegador (IndexedDB `listas-copia`), no se descarga nada; si no, se baja
+  solo la tabla que cambió. Tras guardar un archivo la copia se renueva sola en
+  segundo plano y al **cerrar sesión se borra**.
+- La firma cambia porque cada carga borra e inserta todas las filas. Si alguien
+  **edita una fila a mano en Supabase**, la firma no cambia: hay que cerrar
+  sesión y volver a entrar para verlo. Cualquier función nueva que use `update`
+  sobre estas tablas debe cambiar también la firma.
+- Las páginas se piden por rango de id, no por `offset` (las últimas tardaban
+  hasta 2 s). El Maestro se descarga primero y se puede usar mientras llegan las
+  listas; las pestañas que las necesitan esperan (`__globalLoading.listas`).
+- Nada del arranque debe usar `XLSX`: esa librería se carga aparte y puede no
+  haber llegado.
+
 ### Guardado en Supabase y fechas
 - Todas las cargas insertan con `window.__sbInsertAll(tabla, filas, onAvance)`:
   bloques de 200 que se parten a la mitad si Supabase corta por

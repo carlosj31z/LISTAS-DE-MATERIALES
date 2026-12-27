@@ -355,12 +355,19 @@ usar cualquier key vieja.
   disponible — es una regla de producto explícita, no solo de estilo.
 - **Cruces de listas de materiales siempre por Material + Alternativa + Lista
   de materiales (ID técnico)**, nunca solo por Material + Alternativa.
-- Los exportadores a Excel usan `xlsx-js-style` (cargado por CDN, variable
-  global `XLSX`) para poder aplicar `fill`, `font`, `border` y comentarios de
+- Los exportadores a Excel usan `xlsx-js-style` (variable global `XLSX`) para poder aplicar `fill`, `font`, `border` y comentarios de
   celda (`ws[addr].c = [{ a: autor, t: texto }]`) — la librería base `xlsx`
   (SheetJS) no soporta estilos.
+- **Librerías externas alojadas en `vendor/`** con versión fija en el nombre:
+  `supabase-js` (inicio de sesión y datos), `xlsx` y `xlsx-js-style`. Se sirven
+  desde el mismo dominio de Vercel y solo si esa copia no llega se prueba una
+  CDN con la misma versión (jsdelivr y luego unpkg para Supabase). No volver a
+  cargar `supabase-js@2` sin versión desde una CDN: cuando jsdelivr no
+  respondía o estaba bloqueado, nadie podía iniciar sesión. Para actualizar una
+  librería, descargar el archivo nuevo a `vendor/`, cambiar el nombre en
+  `index.html` y probar el inicio de sesión y una exportación.
 - El proyecto no tiene build step ni bundler — es un solo `.html` con
-  `<script>` inline y CDNs. Si se decide modularizar/migrar a un framework,
+  `<script>` inline más las librerías de `vendor/`. Si se decide modularizar/migrar a un framework,
   es un cambio de arquitectura grande a discutir con el usuario primero, no
   algo a hacer de forma incremental sin avisar.
 

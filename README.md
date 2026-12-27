@@ -141,6 +141,22 @@ esperan `window.__auth.listo`.
 - Nada del arranque debe usar `XLSX`: esa librería se carga aparte y puede no
   haber llegado.
 
+### Envío directo desde SAP (`sap/datos-maestros-sap.user.js`)
+- Script de Tampermonkey que corre en SAP Fiori y en esta página. En SAP atrapa
+  el Excel que genera un reporte **antes de que se descargue** (enlace, blob,
+  marco oculto, ventana o carpeta), lo reconoce **por sus columnas** y lo deja en
+  el almacén de Tampermonkey; en esta página lo entrega a
+  `window.__recibirDeSAP`, que lo pone en el mismo `<input type="file">` de la
+  carga manual. Las validaciones y filtros son, por tanto, los de siempre: si
+  cambian las columnas exigidas en una carga, revisar `reconocer()` en el script.
+- Si el export trae menos del 80 % de las filas guardadas, no se reemplaza nada
+  hasta confirmarlo en el panel de SAP. Un envío interrumpido (pestaña cerrada)
+  se retoma al volver a abrir la página.
+- No lleva claves, contraseñas ni el nombre del servidor de SAP (se activa en
+  cualquier dirección `/sap/bc/`). Los formularios de SAP nunca se repiten.
+- Al cambiarlo hay que **subir `@version`** (y la del diagnóstico) para que
+  Tampermonkey lo actualice solo.
+
 ### Guardado en Supabase y fechas
 - Todas las cargas insertan con `window.__sbInsertAll(tabla, filas, onAvance)`:
   bloques de 200 que se parten a la mitad si Supabase corta por

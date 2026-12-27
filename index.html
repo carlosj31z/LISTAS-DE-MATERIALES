@@ -966,6 +966,11 @@ window.__conXLSX = async function(){
   .carga-barra.indeterminada i{ width:35%; animation:cargaVaiven 1.1s ease-in-out infinite alternate; }
   @keyframes cargaVaiven{ from{ transform:translateX(-10%); } to{ transform:translateX(200%); } }
   .carga-accion{ flex:none; }
+  .cargas-sap{ margin-top:10px; border-top:1px solid var(--border-soft); padding-top:10px; font-size:12px; color:var(--ink-soft); line-height:1.5; }
+  .cargas-sap summary{ cursor:pointer; font-weight:600; color:var(--teal); }
+  .cargas-sap ol{ margin:8px 0 0; padding-left:20px; }
+  .cargas-sap li{ margin-bottom:6px; }
+  .cargas-sap a{ color:var(--teal); }
   .cargas-pie{ margin:8px 0 0; font-size:11px; color:var(--ink-faint); line-height:1.45; }
 
   /* Botones de carga con estado: sin cargar / cargando (con avance) / cargado. */
@@ -1995,6 +2000,14 @@ window.__conXLSX = async function(){
   </div>
   <div id="cargasLista"></div>
   <p class="cargas-pie">Fecha y hora de la última carga guardada de cada archivo. Se ven igual desde cualquier equipo.</p>
+  <details class="cargas-sap">
+    <summary>Traer directo desde SAP</summary>
+    <ol>
+      <li>Instala <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> en este navegador. En la página de extensiones, entra a sus detalles y activa <b>Permitir secuencias de comandos del usuario</b>.</li>
+      <li>Instala el <a href="sap/datos-maestros-sap.user.js" target="_blank" rel="noopener">script de Datos Maestros</a> y recarga SAP.</li>
+      <li>En SAP, saca cada reporte y expórtalo a Excel como siempre. El archivo no se descarga: llega solo a esta página.</li>
+    </ol>
+  </details>
 </div>
 
 <!-- ========================= VENTANA DE CARGA INICIAL (estilo Windows 11) ========================= -->
@@ -3473,6 +3486,7 @@ function formatFechaHoraCorta(d){
     var archivo = estado[id] ? estado[id].archivo : '';
     estado[id] = { fase:'listo', filas: info && info.filas, fecha: (info && info.fecha) || new Date(), archivo: archivo };
     render();
+    avisarFin(id, true);
   }
   // Se canceló antes de guardar (archivo vacío, columnas que no corresponden…): lo guardado
   // no cambió, así que se vuelve a mostrar el estado real de la tabla.
@@ -3481,12 +3495,55 @@ function formatFechaHoraCorta(d){
     estado[id] = (e && e.previo && e.previo.fase !== 'cargando') ? e.previo : { fase:'consultando' };
     render();
     refrescar(id);
+    avisarFin(id, false);
   }
   // Falló (al leer o a medio guardar): se avisa y se consulta qué quedó en la tabla.
   function fallar(id, mensaje){
     if(mensaje) aviso(mensaje, 'error');
     cancelar(id);
   }
+
+  /* ---------- Archivos que llegan directo desde SAP ----------
+     Los entrega el script de sap/datos-maestros-sap.user.js. Entran por el mismo campo de
+     archivo que la carga manual, así que pasan por las mismas validaciones y filtros, y de a
+     uno por vez. Como nadie revisa el archivo antes, si trae bastantes menos filas que lo
+     guardado (un filtro olvidado en SAP) no se reemplaza nada hasta que la persona confirme.
+     Devuelve { ok, filas, texto } o { confirmar:true, guardadas }. */
+  var alFin = {};
+  function avisarFin(id, ok){ if(alFin[id]){ alFin[id](ok); delete alFin[id]; } }
+  function cargando(){ return ARCHIVOS.some(function(a){ return estado[a.id].fase === 'cargando'; }); }
+  function pausa(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+
+  var turnoSAP = Promise.resolve();
+  window.__recibirDeSAP = function(envio, onPaso){
+    var r = turnoSAP.then(function(){ return recibirDeSAP(envio, onPaso); });
+    turnoSAP = r.catch(function(){});
+    return r;
+  };
+  async function recibirDeSAP(envio, onPaso){
+    var a = PORID[envio.id];
+    await window.__auth.listo;
+    await window.__globalLoading.todo;
+    while(cargando()) await pausa(1000);
+    var guardadas = (await window.__sbFirma(a.tabla)).filas;
+    if(!envio.forzar && envio.filas < guardadas * 0.8) return { confirmar:true, guardadas:guardadas };
+
+    var archivos = new DataTransfer();
+    archivos.items.add(new File([envio.datos], envio.nombre));
+    var avisarme, fin = new Promise(function(r){ avisarme = alFin[a.id] = r; });
+    var input = document.getElementById(a.input);
+    input.files = archivos.files;
+    input.dispatchEvent(new Event('change', { bubbles:true }));
+    var reloj = setInterval(function(){ if(onPaso && estado[a.id].fase === 'cargando') onPaso(textoCorto(estado[a.id])); }, 1000);
+    // Si en 30 s ni siquiera empezó (no llegó la librería de Excel), no hay que esperar más.
+    pausa(30000).then(function(){ if(alFin[a.id] === avisarme && estado[a.id].fase !== 'cargando') avisarFin(a.id, false); });
+    var ok = await fin;
+    clearInterval(reloj);
+    return ok ? { ok:true, filas:estado[a.id].filas } : { ok:false, texto:'la página no pudo leerlo o guardarlo. Revisa el aviso en la pestaña de Datos Maestros.' };
+  }
+
+  // Cerrar la pestaña a media carga dejaría la tabla incompleta: el navegador pregunta antes.
+  window.addEventListener('beforeunload', function(e){ if(cargando()){ e.preventDefault(); e.returnValue = true; } });
 
   /* ---------- Dibujo: panel, chip de la barra, botones y textos de cada pantalla ---------- */
   var ICONOS = {
@@ -3756,7 +3813,9 @@ function formatFechaHoraCorta(d){
   var falta = { maestro:true, listas:true };
   var avance = { maestro:{ paginas:0, recibidas:0 }, listas:{ paginas:0, recibidas:0 } };
   var aparteEl = document.getElementById('cargaAparte');
-  var resolverListas;
+  var resolverListas, resolverMaestro;
+  var maestro = new Promise(function(r){ resolverMaestro = r; });
+  var listas = new Promise(function(r){ resolverListas = r; });
 
   function pct(a){ return Math.round(100 * a.recibidas / a.paginas) + '%'; }
   function vistaSinListas(){
@@ -3775,7 +3834,8 @@ function formatFechaHoraCorta(d){
   }
 
   window.__globalLoading = {
-    listas: new Promise(function(r){ resolverListas = r; }), // se cumple cuando terminan (o fallan)
+    listas: listas, // se cumple cuando terminan (o fallan)
+    todo: Promise.all([maestro, listas]),
     faltanListas: function(){ return falta.listas; },
     pintar: pintar,
     markFound: function(){
@@ -3788,7 +3848,7 @@ function formatFechaHoraCorta(d){
     },
     end: function(parte){
       falta[parte] = false;
-      if(parte === 'listas') resolverListas();
+      if(parte === 'listas') resolverListas(); else resolverMaestro();
       pintar();
     }
   };

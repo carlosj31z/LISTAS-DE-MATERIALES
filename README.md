@@ -154,8 +154,11 @@ esperan `window.__auth.listo`.
   se retoma al volver a abrir la página.
 - No lleva claves, contraseñas ni el nombre del servidor de SAP (se activa en
   cualquier dirección `/sap/bc/`). Los formularios de SAP nunca se repiten.
-- Al cambiarlo hay que **subir `@version`** (y la del diagnóstico) para que
-  Tampermonkey lo actualice solo.
+- "Copiar diagnóstico" entrega por qué vía salió cada archivo y qué controles se
+  usaron en las pantallas de los cuatro reportes (nombre e id técnico), nunca los
+  valores escritos ni el contenido. Sirve para ajustar el script sin entrar a SAP.
+- Al cambiarlo hay que **subir `@version`** para que Tampermonkey lo actualice
+  solo.
 
 ### Guardado en Supabase y fechas
 - Todas las cargas insertan con `window.__sbInsertAll(tabla, filas, onAvance)`:

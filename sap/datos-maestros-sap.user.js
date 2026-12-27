@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Datos Maestros · Enviar desde SAP
 // @namespace    datos-maestros
-// @version      1.0.0
+// @version      1.1.0
 // @description  Al exportar un reporte en SAP Fiori, lo envía solo a Datos Maestros: sin guardar el archivo ni volver a cargarlo.
 // @match        *://*/sap/bc/*
 // @match        https://listas-de-materiales.vercel.app/*
@@ -16,6 +16,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_openInTab
 // @grant        GM_setClipboard
+// @grant        GM_info
 // ==/UserScript==
 
 /* CÓMO FUNCIONA
@@ -110,6 +111,33 @@
       d.push(Object.assign({ hora:new Date().toISOString(), que:que, pantalla:String(document.title).replace(/\d{3,}/g, '#').slice(0, 80), marco:ruta(location.pathname) }, datos));
       GM_setValue('diagnostico', d.slice(-40));
     }
+
+    /* ---------- Pasos en los cuatro reportes ----------
+       Anota qué botones y campos se usan para sacar cada reporte (nombre e identificador
+       técnico del control, NUNCA lo escrito ni el contenido de las tablas), para poder
+       automatizar esos pasos más adelante. Queda en este navegador hasta que la persona
+       presione "Copiar diagnóstico", y solo en las pantallas de esos reportes. */
+    var NUESTRAS = /maestros? de materiales|\bEWB\b|engineering workbench|cewb|versiones (de )?(producci|fabricaci)/i;
+    function pantalla(){
+      var t = document.title; try{ t += ' | ' + W.top.document.title + ' | ' + W.top.location.hash.split('?')[0]; }catch(e){}
+      return t;
+    }
+    function limpio(t){ return String(t || '').replace(/\s+/g, ' ').replace(/\d{3,}/g, '#').trim().slice(0, 60); }
+    function anotarPaso(accion, ev, tecla){
+      if(!ev.isTrusted || !NUESTRAS.test(pantalla())) return;
+      var o = ev.composedPath ? ev.composedPath()[0] : ev.target;
+      if(!o || !o.closest || o.closest('#datos-maestros-sap')) return;
+      var c = o.closest('button,input,select,a,[role="button"],[role="tab"],[role="menuitem"],[role="radio"],[role="checkbox"],[ct]') || o;
+      var campo = /^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName), boton = /button|tab|menuitem/i.test(c.getAttribute('role') || '') || c.tagName === 'BUTTON';
+      var etiqueta = c.id && document.querySelector('label[for="' + CSS.escape(c.id) + '"]');
+      var d = GM_getValue('pasos', []);
+      d.push({ hora:new Date().toISOString().slice(11, 19), accion:accion, tecla:tecla, pantalla:limpio(document.title), id:String(c.id || '').slice(0, 80), tipo:c.tagName.toLowerCase(),
+        rol:c.getAttribute('role') || c.getAttribute('ct') || undefined, nombre:limpio(c.getAttribute('title') || c.getAttribute('aria-label') || (etiqueta && etiqueta.textContent) || (boton && !campo ? c.textContent : '')) });
+      GM_setValue('pasos', d.slice(-120));
+    }
+    document.addEventListener('click', function(ev){ anotarPaso('clic', ev); }, true);
+    document.addEventListener('change', function(ev){ anotarPaso('cambio', ev); }, true);
+    document.addEventListener('keydown', function(ev){ if(ev.key === 'Enter' || /^F\d+$/.test(ev.key)) anotarPaso('tecla', ev, ev.key); }, true);
 
     /* ---------- Reconocer el archivo por sus columnas ---------- */
     function reconocer(bytes){
@@ -268,7 +296,7 @@
       '.acc{ display:flex; gap:8px; margin-top:7px; flex-wrap:wrap; } .acc button,.pie button{ border:1px solid #C3CED6; background:#fff; border-radius:7px; padding:5px 10px; font-size:12px; } .acc .si{ background:#0E7C7B; color:#fff; border-color:#0E7C7B; }' +
       '.pie{ border-top:1px solid #E3E9ED; padding-top:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; } label{ display:flex; gap:7px; align-items:center; cursor:pointer; font-size:12px; }' +
       '</style><div class="panel" hidden><h3>Enviar a Datos Maestros</h3><p>Exporta el reporte como siempre: el Excel se envía solo, sin descargarse.</p><div class="filas"></div>' +
-      '<div class="pie"><label><input type="checkbox" class="activo"> Envío automático</label><button class="diag" title="Datos técnicos, sin información de tus reportes">Copiar diagnóstico</button></div></div>' +
+      '<div class="pie"><label><input type="checkbox" class="activo"> Envío automático</label><button class="diag" title="Qué botones usaste y cómo salió cada archivo. No incluye lo que escribiste ni datos de tus reportes.">Copiar diagnóstico</button></div></div>' +
       '<button class="chip"><i></i><span>Datos Maestros</span></button>';
     var q = function(s){ return raiz.querySelector(s); };
 
@@ -312,7 +340,7 @@
     q('.activo').onchange = function(e){ GM_setValue('activo', e.target.checked); pintar(); };
     q('.diag').onclick = function(){
       var ui5 = ''; try{ ui5 = W.sap.ui.version; }catch(e){}
-      GM_setClipboard(JSON.stringify({ version:'1.0.0', ui5:ui5, navegador:navigator.userAgent, eventos:GM_getValue('diagnostico', []) }, null, 1));
+      GM_setClipboard(JSON.stringify({ version:GM_info.script.version, ui5:ui5, navegador:navigator.userAgent, eventos:GM_getValue('diagnostico', []), pasos:GM_getValue('pasos', []) }));
       this.textContent = 'Copiado'; var b = this; setTimeout(function(){ b.textContent = 'Copiar diagnóstico'; }, 1500);
     };
     TIPOS.forEach(function(t){ GM_addValueChangeListener('estado_' + t.id, pintar); });

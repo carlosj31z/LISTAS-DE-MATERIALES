@@ -848,6 +848,15 @@ window.__conXLSX = async function(){
   }
   @keyframes win11-spin{ to{ transform:rotate(360deg); } }
   .global-loading-text{ font-family:var(--body); font-size:14px; font-weight:500; color:var(--ink); margin:0; text-align:center; }
+  .carga-aparte{
+    position:fixed; left:18px; bottom:18px; z-index:9000; background:#122132; color:#fff; font-family:var(--body); font-size:12.5px;
+    padding:9px 14px 9px 12px; border-radius:8px; box-shadow:0 8px 24px rgba(18,33,50,0.28); display:flex; align-items:center; gap:9px;
+  }
+  .carga-aparte[hidden]{ display:none; }
+  .carga-aparte::before{
+    content:''; width:13px; height:13px; border-radius:50%; border:2px solid rgba(255,255,255,0.25);
+    border-top-color:#4FD1C5; animation:win11-spin 0.85s linear infinite;
+  }
   .global-loading-subtext{ font-family:var(--body); font-size:12px; color:var(--ink-faint); margin:0; text-align:center; }
 
   /* ================= INICIO DE SESIÓN ================= */
@@ -1996,6 +2005,7 @@ window.__conXLSX = async function(){
     <p class="global-loading-subtext">No cargues un archivo nuevo mientras tanto.</p>
   </div>
 </div>
+<div class="carga-aparte" id="cargaAparte" role="status" hidden></div>
 
 <!-- ========================= BARRA DE PESTAÑAS DE LA SUITE ========================= -->
 <div class="suite-bar">
@@ -2712,6 +2722,7 @@ function formatFechaHoraCorta(d){
     viewBOM.classList.toggle('active', tab==='bom');
     viewArbol.classList.toggle('active', tab==='arbol');
     viewExplosion.classList.toggle('active', tab==='explosion');
+    if(window.__globalLoading) window.__globalLoading.pintar();
   }
   tabBtnMM.addEventListener('click', function(){ activate('mm'); });
   tabBtnBOM.addEventListener('click', function(){ activate('bom'); });
@@ -2766,79 +2777,243 @@ function formatFechaHoraCorta(d){
     console.error('Error inicializando Supabase', e);
   }
 
-  /* Supabase devuelve como mucho 1.000 filas por consulta, así que las tablas grandes hay
-     que traerlas por páginas. Pedirlas EN CADENA (una, esperar, la siguiente) es lo que
-     hacía que el arranque tardara tanto: con ~47.000 componentes son 48 viajes de ida y
-     vuelta seguidos, y en un móvil con datos cada viaje cuesta cientos de milisegundos.
+  /* ---------- Lectura de tablas ----------
+     Lo que tarda al arrancar es que la base arme y mande las ~90 páginas de 1.000 filas (el
+     máximo por consulta), y casi siempre son las mismas de la vez anterior. Por eso:
 
-     Ahora se pregunta primero cuántas filas hay y se piden todas las páginas a la vez, de
-     CONCURRENCIA en CONCURRENCIA (varias en vuelo, no todas de golpe, para no toparse con
-     el límite de conexiones simultáneas del navegador ni con el rate limit de Supabase).
-     Si el conteo o alguna página falla se vuelve al recorrido secuencial de siempre, que
-     es más lento pero está probado — nunca se devuelven datos incompletos. */
+     1. Se guarda una copia de cada tabla en este navegador (IndexedDB). Al abrir solo se
+        pregunta por la FIRMA de cada tabla (cuántas filas tiene, su último id y el carga_id)
+        y, si es la misma de la copia, no se descarga nada. Cada carga de archivo borra y
+        vuelve a insertar todas las filas, así que cualquier cambio altera la firma.
+        La copia se borra al cerrar sesión.
+     2. Lo que sí hay que descargar se pide por RANGO DE ID y no por posición (offset): para
+        las últimas páginas la base tenía que recorrer antes todas las filas anteriores.
+
+     Nunca se devuelven datos incompletos: si una página no llega tras varios intentos, la
+     función falla y se avisa en pantalla. */
   var SB_PAGE_SIZE = 1000;
-  var SB_CONCURRENCIA = 4;
+  var SB_CONCURRENCIA = 12; // páginas en vuelo sumando todas las tablas
+  var CON_COPIA = ['mm_materiales', 'mm_bom', 'mm_bom_componentes', 'mm_vfab', 'mm_programa_produccion'];
+  var SIN_CARGA_ID = ['mm_programa_produccion', 'mm_cat3_manual'];
 
-  async function sbFetchSecuencial(table, selectCols){
-    var from = 0;
-    var all = [];
-    while(true){
-      var res = await window.__sb.from(table).select(selectCols).order('id', {ascending:true}).range(from, from + SB_PAGE_SIZE - 1);
-      if(res.error){ console.error('Supabase select error ('+table+')', res.error); break; }
-      var batch = res.data || [];
-      all = all.concat(batch);
-      if(batch.length < SB_PAGE_SIZE) break;
-      from += SB_PAGE_SIZE;
+  function esperar(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+
+  // Repite una consulta que falló por red o por tiempo; devuelve la respuesta o lanza el error.
+  async function conReintentos(consulta){
+    for(var intento = 1; ; intento++){
+      var res;
+      try{ res = await consulta(); }catch(e){ res = { error: e }; }
+      if(!res.error) return res;
+      if(intento === 4) throw res.error;
+      await esperar(400 * intento);
     }
-    return all;
   }
 
+  /* Firma de una tabla: { filas, ultimoId, cargaId, firma }. La usan la carga inicial, la
+     fecha de última carga y el panel de archivos, que se piden casi a la vez: se comparte la
+     misma respuesta durante unos segundos, y se descarta en cuanto se escribe en la tabla. */
+  var firmas = {};
+  window.__sbFirma = function(table){
+    var f = firmas[table];
+    if(f && Date.now() - f.pedida < 15000) return f.promesa;
+    var promesa = conReintentos(function(){
+      return window.__sb.from(table).select(SIN_CARGA_ID.indexOf(table) === -1 ? 'id, carga_id' : 'id', { count:'exact' })
+        .order('id', { ascending:false }).limit(1);
+    }).then(function(res){
+      var ultima = (res.data && res.data[0]) || {};
+      var r = { filas: res.count || 0, ultimoId: ultima.id || 0, cargaId: ultima.carga_id || '' };
+      r.firma = 'v1|' + r.filas + '|' + r.ultimoId + '|' + r.cargaId;
+      return r;
+    });
+    firmas[table] = { pedida: Date.now(), promesa: promesa };
+    promesa.catch(function(){ if(firmas[table] && firmas[table].promesa === promesa) delete firmas[table]; });
+    return promesa;
+  };
+
+  /* ---------- Copia en este navegador (IndexedDB) ----------
+     Si el navegador no la permite (ventana privada, espacio lleno, bloqueada) todo sigue
+     funcionando con la descarga normal. */
+  var COPIA_BD = 'listas-copia';
+  function operarCopia(modo, accion){
+    var trabajo = new Promise(function(resolve, reject){
+      var abrir = indexedDB.open(COPIA_BD, 1);
+      abrir.onupgradeneeded = function(){ abrir.result.createObjectStore('tablas'); };
+      abrir.onerror = function(){ reject(abrir.error); };
+      abrir.onsuccess = function(){
+        var bd = abrir.result;
+        bd.onversionchange = function(){ bd.close(); };
+        try{
+          var tx = bd.transaction('tablas', modo), pedido = accion(tx.objectStore('tablas'));
+          tx.oncomplete = function(){ bd.close(); resolve(pedido.result); };
+          tx.onabort = tx.onerror = function(){ bd.close(); reject(tx.error); };
+        }catch(e){ bd.close(); reject(e); }
+      };
+    });
+    return Promise.race([trabajo, esperar(6000).then(function(){ throw new Error('IndexedDB no respondió'); })]);
+  }
+  function leerCopia(table){
+    return operarCopia('readonly', function(st){ return st.get(table); }).catch(function(){ return null; });
+  }
+  window.__sbBorrarCopia = function(){
+    return operarCopia('readwrite', function(st){ return st.clear(); }).catch(function(){});
+  };
+
+  /* La copia guarda los nombres de columna una sola vez y cada fila como arreglo: ocupa la
+     cuarta parte que las filas completas y se lee mucho más rápido. */
+  function compactar(filas){
+    var columnas = Object.keys((filas[0] && filas[0].data) || {});
+    return { columnas: columnas, filas: filas.map(function(r){
+      var claves = Object.keys(r.data);
+      for(var i = 0; i < columnas.length; i++) if(claves[i] !== columnas[i]) return r.data;
+      return claves.length === columnas.length ? columnas.map(function(c){ return r.data[c]; }) : r.data;
+    }) };
+  }
+  function descompactar(copia){
+    var columnas = copia.columnas, n = columnas.length;
+    return copia.filas.map(function(f){
+      if(!Array.isArray(f)) return { data: f };
+      var o = {};
+      for(var i = 0; i < n; i++) o[columnas[i]] = f[i];
+      return { data: o };
+    });
+  }
+  function guardarCopia(table, firma, compacta){
+    return operarCopia('readwrite', function(st){ return st.put({ firma: firma, texto: JSON.stringify(compacta) }, table); })
+      .catch(function(e){ console.warn('No se pudo guardar la copia local de ' + table, e); });
+  }
+
+  /* ---------- Descarga ---------- */
+  var enVuelo = 0, enEspera = [];
+  async function conTurno(tarea){
+    if(enVuelo >= SB_CONCURRENCIA) await new Promise(function(r){ enEspera.push(r); });
+    else enVuelo++;
+    try{ return await tarea(); }
+    finally{ if(enEspera.length) enEspera.shift()(); else enVuelo--; }
+  }
+
+  /* Página de filas con id entre desde y hasta. La clave pública va en la dirección en vez de
+     en una cabecera: así el navegador no tiene que hacer una consulta previa de permiso
+     (preflight) por cada página. Si esa vía falla, se repite con el cliente de siempre. */
+  async function pedirPagina(table, selectCols, desde, hasta){
+    try{
+      var r = await fetch(SUPABASE_URL + '/rest/v1/' + table + '?select=' + encodeURIComponent(selectCols) +
+        '&id=gte.' + desde + '&id=lte.' + hasta + '&order=id.asc&apikey=' + SUPABASE_ANON_KEY);
+      if(r.ok) return await r.json();
+    }catch(e){ /* se repite abajo */ }
+    return (await conReintentos(function(){
+      return window.__sb.from(table).select(selectCols).gte('id', desde).lte('id', hasta).order('id', { ascending:true });
+    })).data || [];
+  }
+
+  // El Maestro es la pantalla inicial: las demás tablas empiezan a descargarse cuando ya se
+  // pidieron todas sus páginas (o cuando salió de la copia, o falló).
+  var maestroPedido, esperaMaestro = new Promise(function(r){ maestroPedido = r; });
+
+  async function descargar(table, selectCols, info, hilos, onPagina){
+    var total = Math.ceil(info.filas / SB_PAGE_SIZE);
+    var paginas = new Array(total), siguiente = total - 1;
+    var piso = info.ultimoId - total * SB_PAGE_SIZE; // último id que queda por debajo de los rangos
+    async function trabajador(){
+      while(siguiente >= 0){
+        var i = siguiente--;
+        if(i === 0 && table === 'mm_materiales') maestroPedido();
+        paginas[i] = await conTurno(function(){
+          return pedirPagina(table, selectCols, piso + i * SB_PAGE_SIZE + 1, piso + (i + 1) * SB_PAGE_SIZE);
+        });
+        if(onPagina) onPagina();
+      }
+    }
+    var trabajo = [];
+    for(var h = 0; h < Math.min(hilos, total); h++) trabajo.push(trabajador());
+    await Promise.all(trabajo);
+    var filas = [].concat.apply([], paginas);
+
+    // Los ids de una carga son consecutivos. Si quedaron huecos (un bloque que se reintentó al
+    // guardar), faltan filas con id más bajo: se traen siguiendo hacia abajo.
+    while(filas.length < info.filas && piso > 0){
+      var res = await conReintentos(function(){
+        return window.__sb.from(table).select('id, ' + selectCols).lte('id', piso).order('id', { ascending:false }).limit(SB_PAGE_SIZE);
+      });
+      if(!res.data || !res.data.length) break;
+      piso = res.data[res.data.length - 1].id - 1;
+      filas = res.data.reverse().concat(filas);
+    }
+    return filas;
+  }
+
+  var avisoFallo = false;
   window.__sbFetchAll = async function(table, selectCols){
     if(!window.__sb) return [];
     // Ningún dato se pide antes de iniciar sesión (ver módulo INICIO DE SESIÓN).
     if(window.__auth) await window.__auth.listo;
-
-    var total = null;
     try{
-      var head = await window.__sb.from(table).select('id', { count:'exact', head:true });
-      if(!head.error && typeof head.count === 'number') total = head.count;
-    }catch(e){ /* sin conteo se usa el camino secuencial */ }
-
-    if(total === null) return sbFetchSecuencial(table, selectCols);
-    if(total === 0) return [];
-
-    var totalPaginas = Math.ceil(total / SB_PAGE_SIZE);
-    var porPagina = new Array(totalPaginas);
-    var siguiente = 0;
-    var fallo = null;
-
-    async function trabajador(){
-      while(siguiente < totalPaginas && !fallo){
-        var idx = siguiente++;
-        var desde = idx * SB_PAGE_SIZE;
-        try{
-          var res = await window.__sb.from(table).select(selectCols).order('id', {ascending:true}).range(desde, desde + SB_PAGE_SIZE - 1);
-          if(res.error){ fallo = res.error; return; }
-          porPagina[idx] = res.data || [];
-        }catch(e){ fallo = e; return; }
+      var conCopia = CON_COPIA.indexOf(table) !== -1 && selectCols === 'data';
+      if(!conCopia){
+        // Tablas chicas: conteo y filas en la misma consulta.
+        var res = await conReintentos(function(){
+          return window.__sb.from(table).select(selectCols, { count:'exact' }).order('id', { ascending:true }).limit(SB_PAGE_SIZE);
+        });
+        if((res.count || 0) <= SB_PAGE_SIZE) return res.data || [];
       }
-    }
 
-    var hilos = [];
-    for(var h = 0; h < Math.min(SB_CONCURRENCIA, totalPaginas); h++) hilos.push(trabajador());
-    await Promise.all(hilos);
+      var lectura = conCopia ? leerCopia(table) : null;
+      var info = await window.__sbFirma(table);
+      if(info.filas === 0) return [];
 
-    if(fallo){
-      console.error('Supabase select error ('+table+'), se reintenta en secuencial', fallo);
-      return sbFetchSecuencial(table, selectCols);
-    }
+      var copia = await lectura;
+      if(copia && copia.firma === info.firma){
+        try{
+          var compacta = JSON.parse(copia.texto);
+          if(compacta.filas.length === info.filas) return descompactar(compacta);
+        }catch(e){ console.warn('Copia local de ' + table + ' ilegible: se descarga de nuevo', e); }
+      }
+      copia = null;
 
-    var all = [];
-    for(var p = 0; p < totalPaginas; p++){
-      if(porPagina[p]) all = all.concat(porPagina[p]);
+      var parte = table === 'mm_materiales' ? 'maestro' : 'listas';
+      window.__globalLoading.descarga(parte, Math.ceil(info.filas / SB_PAGE_SIZE), 0);
+      if(parte === 'listas') await esperaMaestro;
+      var filas = await descargar(table, selectCols, info, SB_CONCURRENCIA, function(){ window.__globalLoading.descarga(parte, 0, 1); });
+      // Si no cuadran es que alguien está cargando un archivo en este momento: se muestra lo
+      // que hay, pero no se guarda como copia.
+      if(conCopia && filas.length === info.filas){
+        var paraCopia = compactar(filas);
+        setTimeout(function(){ guardarCopia(table, info.firma, paraCopia); }, 2500);
+      }
+      return filas;
+    }catch(e){
+      console.error('Supabase select error (' + table + ')', e);
+      if(window.__aviso && !avisoFallo){
+        avisoFallo = true; // uno solo aunque fallen varias tablas
+        window.__aviso('No se pudieron traer todos los datos guardados. Revisa tu conexión y recarga la página.', 'error');
+      }
+      throw e;
+    }finally{
+      if(table === 'mm_materiales') maestroPedido();
     }
-    return all;
   };
+
+  /* Después de guardar un archivo se renueva su copia en segundo plano, para que la próxima
+     apertura ya la encuentre lista. Espera a que no haya otra carga guardándose. */
+  var escribiendo = 0;
+  function renovarCopia(table){
+    if(CON_COPIA.indexOf(table) === -1) return;
+    setTimeout(async function(){
+      if(escribiendo) return renovarCopia(table);
+      try{
+        var info = await window.__sbFirma(table);
+        if(!info.filas) return;
+        var filas = await descargar(table, 'data', info, 3);
+        if(filas.length === info.filas) await guardarCopia(table, info.firma, compactar(filas));
+      }catch(e){ console.warn('No se pudo renovar la copia local de ' + table, e); }
+    }, 3000);
+  }
+  // Toda escritura descarta la firma compartida, al empezar y al terminar.
+  async function alEscribir(table, tarea){
+    delete firmas[table];
+    escribiendo++;
+    try{ return await tarea(); }
+    finally{ escribiendo--; delete firmas[table]; }
+  }
 
   /* Inserta muchas filas por bloques. Supabase corta cualquier sentencia que pase de su
      statement_timeout ("canceling statement due to statement timeout"); con filas anchas
@@ -2851,9 +3026,13 @@ function formatFechaHoraCorta(d){
     var t = String((err && (err.message || err.details)) || '') + ' ' + String(err && err.code || '');
     return /statement timeout|57014|timeout|timed out/i.test(t);
   }
-  function esperar(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
   window.__sbInsertAll = async function(table, records, onAvance){
     if(!window.__sb) return { error: null };
+    var r = await alEscribir(table, function(){ return insertarTodo(table, records, onAvance); });
+    if(!r.error) renovarCopia(table);
+    return r;
+  };
+  async function insertarTodo(table, records, onAvance){
     var hechos = 0, tam = 200, MIN = 25;
     while(hechos < records.length){
       if(onAvance) onAvance(hechos);
@@ -2877,7 +3056,7 @@ function formatFechaHoraCorta(d){
     }
     if(onAvance) onAvance(hechos);
     return { error: null };
-  };
+  }
 
   /* Borra TODAS las filas de una tabla, pero en bloques pequeños en vez de un único
      DELETE masivo: un "DELETE FROM tabla WHERE ..." sobre decenas de miles de filas en una
@@ -2887,6 +3066,9 @@ function formatFechaHoraCorta(d){
      (null si todo salió bien) para que el llamador decida cómo informar al usuario. */
   window.__sbDeleteAll = async function(table){
     if(!window.__sb) return { error: null };
+    return alEscribir(table, function(){ return borrarTodo(table); });
+  };
+  async function borrarTodo(table){
     var batchSize = 500, fallos = 0;
     try{
       while(true){
@@ -2911,21 +3093,18 @@ function formatFechaHoraCorta(d){
     }catch(e){
       return { error: e };
     }
-  };
+  }
 
   /* Devuelve la fecha/hora (Date) de la última carga de una tabla, extraída del campo
      carga_id que cada guardado ya escribe en todas sus filas ("c<timestamp>_<random>").
-     No requiere ninguna columna adicional de auditoría en Supabase: basta con leer una
-     sola fila (limit 1) y parsear el timestamp embebido en su carga_id. Devuelve null si
-     la tabla está vacía o el carga_id no tiene el formato esperado. */
+     No requiere ninguna columna adicional de auditoría en Supabase: el carga_id viene en la
+     firma de la tabla (__sbFirma) y trae el timestamp embebido. Devuelve null si la tabla
+     está vacía o el carga_id no tiene el formato esperado. */
   window.__sbGetLastCargaDate = async function(table){
     if(!window.__sb) return null;
     if(window.__auth) await window.__auth.listo;
     try{
-      var res = await window.__sb.from(table).select('carga_id').limit(1);
-      if(res.error || !res.data || res.data.length===0) return null;
-      var cargaId = res.data[0].carga_id || '';
-      var m = /^c(\d+)_/.exec(cargaId);
+      var m = /^c(\d+)_/.exec((await window.__sbFirma(table)).cargaId);
       if(!m) return null;
       var ts = parseInt(m[1], 10);
       if(isNaN(ts)) return null;
@@ -3145,6 +3324,7 @@ function formatFechaHoraCorta(d){
     // Sin sesionActual, el aviso SIGNED_OUT de abajo no recarga por su cuenta: una sola recarga.
     sesionActual = null;
     try{ if(auth) await auth.signOut(); }catch(e){ console.error(e); }
+    if(window.__sbBorrarCopia) await window.__sbBorrarCopia();
     location.reload();
   }
   var salirBtn = document.getElementById('sesionSalirBtn');
@@ -3246,21 +3426,19 @@ function formatFechaHoraCorta(d){
 
   /* ---------- Estado de cada archivo ---------- */
   async function consultar(a){
-    var sb = window.__sb;
-    var conteo = await sb.from(a.tabla).select('id', { count:'exact', head:true });
-    if(conteo.error) return { error: conteo.error };
+    var info = await window.__sbFirma(a.tabla);
     var fecha = null;
-    if(conteo.count){
+    if(info.filas){
       if(a.id === 'prog'){
         // Esta tabla no tiene carga_id: la fecha de carga va dentro de cada fila (data._cargadoEn).
-        var r = await sb.from(a.tabla).select('data').limit(1);
+        var r = await window.__sb.from(a.tabla).select('data').limit(1);
         var d = r.data && r.data[0] && r.data[0].data;
         fecha = d && d._cargadoEn ? new Date(d._cargadoEn) : null;
       } else {
         fecha = await window.__sbGetLastCargaDate(a.tabla);
       }
     }
-    return { filas: conteo.count || 0, fecha: fecha };
+    return { filas: info.filas, fecha: fecha };
   }
 
   async function refrescar(id){
@@ -3271,8 +3449,7 @@ function formatFechaHoraCorta(d){
     try{
       var r = await consultar(a);
       if(estado[id].fase === 'cargando') return; // empezó una carga mientras se consultaba
-      if(r.error) estado[id] = { fase:'error', error:'No se pudo consultar su estado' };
-      else estado[id] = r.filas ? { fase:'listo', filas:r.filas, fecha:r.fecha } : { fase:'vacio', filas:0 };
+      estado[id] = r.filas ? { fase:'listo', filas:r.filas, fecha:r.fecha } : { fase:'vacio', filas:0 };
     }catch(e){
       console.error('Error consultando el estado de ' + a.tabla, e);
       estado[id] = { fase:'error', error:'No se pudo consultar su estado' };
@@ -3419,6 +3596,10 @@ function formatFechaHoraCorta(d){
     var b = e.target.closest('[data-cargar]');
     if(!b) return;
     var a = PORID[b.getAttribute('data-cargar')];
+    if(a && a.id !== 'mm' && window.__globalLoading.faltanListas()){
+      aviso('Espera unos segundos: todavía se están descargando las listas guardadas.');
+      return;
+    }
     var input = a && document.getElementById(a.input);
     if(input) input.click();
   });
@@ -3567,22 +3748,48 @@ function formatFechaHoraCorta(d){
 (function(){
   var overlay = document.getElementById('globalLoadingOverlay');
   var textEl = document.getElementById('globalLoadingText');
-  var pending = 0;
   var minShowUntil = Date.now() + 300;
+  /* Dos partes: el Maestro de Materiales (pantalla inicial) y las listas (listas, componentes,
+     versiones y programa). Si hay que DESCARGAR las listas, la ventana se quita en cuanto está
+     el Maestro y el resto sigue llegando con un aviso pequeño; al entrar a una pestaña que
+     necesita las listas, la ventana vuelve hasta que estén, para no mostrar datos a medias. */
+  var falta = { maestro:true, listas:true };
+  var avance = { maestro:{ paginas:0, recibidas:0 }, listas:{ paginas:0, recibidas:0 } };
+  var aparteEl = document.getElementById('cargaAparte');
+  var resolverListas;
+
+  function pct(a){ return Math.round(100 * a.recibidas / a.paginas) + '%'; }
+  function vistaSinListas(){
+    var v = document.querySelector('.app-view.active');
+    return !!v && (v.id === 'view-mm' || v.id === 'view-nomenclatura');
+  }
+  function pintar(){
+    var resta = minShowUntil - Date.now();
+    if(resta > 0){ setTimeout(pintar, resta); return; }
+    var aparte = !falta.maestro && falta.listas && avance.listas.paginas > 0 && vistaSinListas();
+    overlay.classList.toggle('hidden', aparte || (!falta.maestro && !falta.listas));
+    aparteEl.hidden = !aparte;
+    var a = falta.maestro ? avance.maestro : avance.listas;
+    if(a.paginas) textEl.textContent = (falta.maestro ? 'Descargando el Maestro de Materiales… ' : 'Descargando las listas de materiales… ') + pct(a);
+    if(aparte) aparteEl.textContent = 'Descargando las listas de materiales… ' + pct(avance.listas);
+  }
 
   window.__globalLoading = {
-    begin: function(){ pending++; },
+    listas: new Promise(function(r){ resolverListas = r; }), // se cumple cuando terminan (o fallan)
+    faltanListas: function(){ return falta.listas; },
+    pintar: pintar,
     markFound: function(){
-      if(textEl) textEl.textContent = 'Cargando datos guardados, por favor espera…';
+      if(!avance.maestro.paginas && !avance.listas.paginas) textEl.textContent = 'Cargando datos guardados, por favor espera…';
     },
-    end: function(){
-      pending = Math.max(0, pending - 1);
-      if(pending === 0){
-        var wait = Math.max(0, minShowUntil - Date.now());
-        setTimeout(function(){
-          if(overlay) overlay.classList.add('hidden');
-        }, wait);
-      }
+    // Solo cuando hay que descargar (primera vez en este equipo o hay una carga nueva).
+    descarga: function(parte, masPaginas, masRecibidas){
+      avance[parte].paginas += masPaginas; avance[parte].recibidas += masRecibidas;
+      pintar();
+    },
+    end: function(parte){
+      falta[parte] = false;
+      if(parte === 'listas') resolverListas();
+      pintar();
     }
   };
 })();
@@ -4245,10 +4452,11 @@ function formatFechaHoraCorta(d){
     }
   }
 
-  async function loadFromSupabaseMM(){
+  async function loadFromSupabaseMM(antesDeMostrar){
     if(!window.__sb) return false;
     try{
       var data = await window.__sbFetchAll('mm_materiales', 'data');
+      await antesDeMostrar;
       if(!data || data.length===0) return false;
       var rowsRaw = data.map(function(r){ return r.data; });
       /* Salvaguarda: si por alguna carga anterior (antes de la corrección del orden
@@ -4779,6 +4987,12 @@ function formatFechaHoraCorta(d){
     if(typeof window.__bomFindListsContainingMaterial !== 'function'){
       return '';
     }
+    if(window.__globalLoading.faltanListas()){
+      return '<div class="field-group" data-esperando-listas>'+
+        '<div class="field-group-title">Listas de materiales que lo contienen</div>'+
+        '<div class="comp-empty">Descargando las listas de materiales… Aparecerán aquí en unos segundos.</div>'+
+      '</div>';
+    }
     var results = window.__bomFindListsContainingMaterial(materialCode);
     if(!results || results.length === 0){
       return '<div class="field-group">'+
@@ -4848,7 +5062,14 @@ function formatFechaHoraCorta(d){
     '</div>';
   }
 
+  var filaAbierta = null;
+  // Si el detalle se abrió antes de tener las listas, se completa en cuanto llegan.
+  window.__globalLoading.listas.then(function(){
+    if(drawer.classList.contains('open') && drawerBody.querySelector('[data-esperando-listas]')) openDrawer(filaAbierta);
+  });
+
   function openDrawer(row){
+    filaAbierta = row;
     dMat.textContent = row['Material'] || '—';
     if(row['Material']){ dMat.setAttribute('data-copy-code', row['Material']); dMat.title = 'Clic para copiar el código'; }
     else { dMat.removeAttribute('data-copy-code'); dMat.title = ''; }
@@ -4958,15 +5179,14 @@ function formatFechaHoraCorta(d){
   scrim.addEventListener('click', closeDrawer);
   document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeDrawer(); });
 
-  if(window.__globalLoading) window.__globalLoading.begin();
-  /* Las marcas manuales de Categoría 3 se cargan ANTES que el Maestro de Materiales, para
-     que buildOldCodeMap() (llamada desde onDataLoaded al restaurar desde Supabase) ya
-     tenga CAT3_MANUAL listo y pueda fusionarlo con la detección automática. */
-  loadCat3ManualFromSupabase().then(function(){
-    return loadFromSupabaseMM();
-  }).then(function(found){
+  /* Las marcas manuales de Categoría 3 se piden a la vez que el Maestro de Materiales, pero
+     este no se muestra hasta tenerlas, para que buildOldCodeMap() (llamada desde onDataLoaded
+     al restaurar desde Supabase) ya tenga CAT3_MANUAL listo y pueda fusionarlo con la
+     detección automática. */
+  loadFromSupabaseMM(loadCat3ManualFromSupabase()).then(function(found){
     if(found && window.__globalLoading) window.__globalLoading.markFound();
-    if(window.__globalLoading) window.__globalLoading.end();
+  }).finally(function(){
+    if(window.__globalLoading) window.__globalLoading.end('maestro');
   });
 
 })();
@@ -6434,15 +6654,10 @@ function formatFechaHoraCorta(d){
       if(parts[0].length === 4) { y = parts[0]; m = parts[1]; d = parts[2]; }
       else { d = parts[0]; m = parts[1]; y = parts[2]; }
     } else {
-      const serial = parseInt(str);
-      if(!isNaN(serial) && serial > 40000) {
-        const date = XLSX.SSF.parse_date_code(serial);
-        d = String(date.d).padStart(2,'0');
-        m = String(date.m).padStart(2,'0');
-        y = date.y;
-      } else {
-        return esc(str);
-      }
+      // Número de serie de Excel. No se usa XLSX: esa librería se carga aparte y, si los
+      // datos llegaban antes que ella, la página se quedaba en la ventana de carga.
+      const p = window.__fechaPartes(str);
+      return p ? window.__fechaDMY(p) : esc(str);
     }
     return `${d}/${m}/${y}`;
   }
@@ -8633,23 +8848,26 @@ function formatFechaHoraCorta(d){
   updateAll();
 
   (async function initFromSupabase(){
-    if(window.__globalLoading) window.__globalLoading.begin();
     // Las cuatro cargas son independientes entre sí (listas, componentes, versiones de
     // fabricación y programa de producción viven en tablas distintas), así que se piden a
     // la vez en vez de una detrás de otra: el arranque pasa a costar lo que tarde la más
     // lenta, no la suma.
-    const [bomLoaded, compLoaded, vfabLoaded, programaLoaded] = await Promise.all([
-      loadBomFromSupabase(),
-      loadComponentesFromSupabase(),
-      loadVfabFromSupabase(),
-      loadProgramaProduccionFromSupabase()
-    ]);
-    if(bomLoaded || compLoaded || vfabLoaded || programaLoaded){
-      updateAll();
-      if(window.__globalLoading) window.__globalLoading.markFound();
+    try{
+      const [bomLoaded, compLoaded, vfabLoaded, programaLoaded] = await Promise.all([
+        loadBomFromSupabase(),
+        loadComponentesFromSupabase(),
+        loadVfabFromSupabase(),
+        loadProgramaProduccionFromSupabase()
+      ]);
+      if(bomLoaded || compLoaded || vfabLoaded || programaLoaded){
+        updateAll();
+        if(window.__globalLoading) window.__globalLoading.markFound();
+      }
+      updateUltimaCargaBom();
+    }finally{
+      // Pase lo que pase: un error al dibujar dejaba la ventana de carga puesta para siempre.
+      if(window.__globalLoading) window.__globalLoading.end('listas');
     }
-    updateUltimaCargaBom();
-    if(window.__globalLoading) window.__globalLoading.end();
   })();
 })();
 </script>
@@ -12407,6 +12625,11 @@ function formatFechaHoraCorta(d){
     input.value = '';
     ajustarAlturaInput();
     cerrarAutocomplete();
+    if(window.__globalLoading.faltanListas()){
+      var esperando = agregarPlaceholderPensando();
+      await window.__globalLoading.listas;
+      esperando.remove();
+    }
 
     // Chatbot local primero: si la pregunta es una de las operaciones YA CONTEMPLADAS
     // por la aplicación dicha en lenguaje natural, se resuelve aquí mismo al instante,

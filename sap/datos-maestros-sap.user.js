@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Datos Maestros · Enviar desde SAP
 // @namespace    datos-maestros
-// @version      1.2.0
+// @version      1.3.0
 // @description  Al exportar un reporte en SAP Fiori, lo envía solo a Datos Maestros: sin guardar el archivo ni volver a cargarlo.
 // @match        *://*/sap/bc/*
 // @match        https://listas-de-materiales.vercel.app/*
@@ -299,16 +299,16 @@
     var caja = document.createElement('div'), raiz = caja.attachShadow({ mode:'open' }), abierto = false;
     caja.id = 'datos-maestros-sap';
     raiz.innerHTML = '<style>' +
-      ':host{ all:initial; position:fixed; left:16px; bottom:64px; z-index:2147483000; font:13px/1.45 "72",Arial,sans-serif; color:#122132; }' +
-      'button{ font:inherit; cursor:pointer; } .chip{ display:flex; align-items:center; gap:8px; border:0; border-radius:20px; padding:8px 14px; background:#0E7C7B; color:#fff; font-weight:600; box-shadow:0 6px 20px rgba(0,0,0,.35); }' +
-      '.chip i{ width:9px; height:9px; border-radius:50%; background:#8FE3DB; } .chip.off{ background:#5B6B7A; } .chip.off i{ background:#C6CED5; } .chip.ocupado i{ background:#FFD479; } .chip.mal i{ background:#FF8A7A; }' +
-      '.panel{ width:360px; max-height:70vh; overflow:auto; background:#fff; border-radius:12px; padding:14px 16px; margin-bottom:10px; box-shadow:0 12px 40px rgba(0,0,0,.4); box-sizing:border-box; } .panel[hidden]{ display:none; }' +
-      'h3{ margin:0 0 2px; font-size:15px; } p{ margin:0 0 8px; color:#4A5B6A; font-size:12px; } .fila{ border-top:1px solid #E3E9ED; padding:9px 0; } .fila b{ display:block; } .donde{ color:#6B7A88; font-size:11.5px; } .est{ margin-top:3px; } .est.ok{ color:#0B6B5E; } .est.mal{ color:#B3392B; } .est.curso{ color:#8A5A00; }' +
-      '.acc{ display:flex; gap:8px; margin-top:7px; flex-wrap:wrap; } .acc button,.pie button{ border:1px solid #C3CED6; background:#fff; border-radius:7px; padding:5px 10px; font-size:12px; } .acc .si{ background:#0E7C7B; color:#fff; border-color:#0E7C7B; }' +
-      '.pie{ border-top:1px solid #E3E9ED; padding-top:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; } label{ display:flex; gap:7px; align-items:center; cursor:pointer; font-size:12px; }' +
-      '</style><div class="panel" hidden><h3>Enviar a Datos Maestros</h3><p>Exporta el reporte como siempre: el Excel se envía solo, sin descargarse.</p><div class="filas"></div>' +
+      ':host{ all:initial; position:fixed; z-index:2147483000; font:14px/1.4 "72","72full",Arial,Helvetica,sans-serif; color:var(--texto,#32363a); }' +
+      'button{ font:inherit; cursor:pointer; } [hidden]{ display:none !important; }' +
+      '.chip{ border:1px solid var(--borde,#89919a); border-radius:4px; padding:7px 14px; background:var(--fondo,#fff); color:var(--texto,#32363a); box-shadow:0 2px 8px rgba(0,0,0,.3); }' +
+      '.panel{ width:360px; max-width:calc(100vw - 16px); max-height:75vh; overflow:auto; background:var(--fondo,#fff); border-radius:4px; box-shadow:0 0 0 1px rgba(0,0,0,.2),0 10px 30px rgba(0,0,0,.35); box-sizing:border-box; }' +
+      'h3{ margin:0; padding:12px 16px; font-size:16px; font-weight:normal; border-bottom:1px solid var(--linea,#e5e5e5); } .fila{ border-bottom:1px solid var(--linea,#e5e5e5); padding:10px 16px; } .fila b{ display:block; font-weight:normal; } .donde{ color:var(--suave,#6a6d70); font-size:12px; } .est{ margin-top:3px; font-size:12px; color:var(--suave,#6a6d70); } .est.ok{ color:var(--bien,#107e3e); } .est.mal{ color:var(--mal,#bb0000); } .est.curso{ color:var(--curso,#e9730c); }' +
+      '.acc{ display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; } .acc button,.pie button{ border:1px solid var(--botonBorde,#0854a0); background:var(--boton,#fff); color:var(--botonTexto,#0854a0); border-radius:4px; padding:5px 10px; } .acc .si{ background:var(--fuerte,#0a6ed1); color:var(--fuerteTexto,#fff); border-color:var(--fuerte,#0a6ed1); }' +
+      '.pie{ padding:10px 16px; display:flex; justify-content:space-between; align-items:center; gap:8px; } label{ display:flex; gap:7px; align-items:center; cursor:pointer; }' +
+      '</style><div class="panel" role="dialog" aria-label="Enviar a Datos Maestros" hidden><h3>Enviar a Datos Maestros</h3><div class="filas"></div>' +
       '<div class="pie"><label><input type="checkbox" class="activo"> Envío automático</label><button class="diag" title="Qué botones usaste y cómo salió cada archivo. No incluye lo que escribiste ni datos de tus reportes.">Copiar diagnóstico</button></div></div>' +
-      '<button class="chip"><i></i><span>Datos Maestros</span></button>';
+      '<button class="chip" hidden>Datos Maestros</button>';
     var q = function(s){ return raiz.querySelector(s); };
 
     function hora(t){ var d = new Date(t), hoy = new Date().toDateString() === d.toDateString(); return (hoy ? 'hoy ' : d.toLocaleDateString('es-PE') + ' ') + d.toLocaleTimeString('es-PE', { hour:'2-digit', minute:'2-digit' }); }
@@ -344,10 +344,57 @@
       });
       var si = GM_getValue('activo', true), hay = function(l){ return l.some(function(x){ return fases.indexOf(x) !== -1; }); };
       q('.activo').checked = si;
-      q('.chip').className = 'chip' + (!si ? ' off' : hay(['error', 'confirmar', 'login']) ? ' mal' : hay(['enviado', 'recibido', 'guardando']) ? ' ocupado' : '');
+      if(avion){
+        // El número rojo, como el de la campana, dice cuántos reportes esperan algo de la persona.
+        var pendientes = fases.filter(function(f){ return ['error', 'confirmar', 'login'].indexOf(f) !== -1; }).length;
+        if(avion.setFloatingNumber) avion.setFloatingNumber(pendientes);
+        avion.setTooltip(TITULO + (!si ? ' (envío automático apagado)' : hay(['enviado', 'recibido', 'guardando']) ? ' (enviando…)' : ''));
+      }
       q('.panel').hidden = !abierto;
+      if(abierto){ colores(); ubicar(); }
     }
-    q('.chip').onclick = function(){ abierto = !abierto; pintar(); };
+
+    /* ---------- Avión en el encabezado de SAP ----------
+       Se agrega con la función del propio launchpad, junto a la lupa y la campana: toma el tamaño,
+       el color y el tema de SAP. Si el launchpad no la ofrece, a los 15 s aparece un botón simple. */
+    var TITULO = 'Enviar a Datos Maestros', avion = null, inicio = Date.now(), sinAvion = false;
+    function ponerAvion(){
+      if(avion || sinAvion) return;
+      try{
+        var launchpad = W.sap && W.sap.ushell && W.sap.ushell.Container, marco = launchpad && launchpad.getRenderer && launchpad.getRenderer('fiori2');
+        if(marco && marco.addHeaderEndItem){
+          avion = marco.addHeaderEndItem('sap.ushell.ui.shell.ShellHeadItem', { id:'datosMaestrosAvion', icon:'sap-icon://paper-plane', text:TITULO, tooltip:TITULO, press:alternar }, true, false) || null;
+          if(avion){ q('.chip').hidden = true; pintar(); return; }
+        }
+      }catch(e){ sinAvion = true; }
+      if(sinAvion || Date.now() - inicio > 15000){ q('.chip').hidden = false; ubicar(); }
+    }
+    function lugarAvion(){ var el = avion && avion.getDomRef && avion.getDomRef(), c = el && el.getBoundingClientRect(); return c && c.width ? c : null; }
+    function ubicar(){
+      var c = lugarAvion(), e = caja.style;
+      e.left = c ? 'auto' : '16px'; e.bottom = c ? 'auto' : '64px';
+      e.top = c ? c.bottom + 6 + 'px' : 'auto'; e.right = c ? Math.max(8, Math.min(W.innerWidth - 368, W.innerWidth - c.right)) + 'px' : 'auto';
+    }
+    // Los colores salen del tema que la persona tenga puesto en SAP (claro u oscuro).
+    var COLORES = { fondo:'sapUiGroupContentBackground', texto:'sapUiBaseText', suave:'sapUiContentLabelColor', linea:'sapUiListBorderColor', borde:'sapUiButtonBorderColor', bien:'sapUiPositiveText', mal:'sapUiNegativeText', curso:'sapUiCriticalText',
+      boton:'sapUiButtonBackground', botonBorde:'sapUiButtonBorderColor', botonTexto:'sapUiButtonTextColor', fuerte:'sapUiButtonEmphasizedBackground', fuerteTexto:'sapUiButtonEmphasizedTextColor' };
+    function colores(){
+      try{
+        var tema = W.sap.ui.require('sap/ui/core/theming/Parameters');
+        Object.keys(COLORES).forEach(function(k){ var v = tema.get(COLORES[k]); if(typeof v === 'string' && v) caja.style.setProperty('--' + k, v); });
+      }catch(e){} // sin tema quedan los colores claros de SAP
+    }
+    function alternar(){ abierto = !abierto; pintar(); }
+    function cerrar(){ if(abierto){ abierto = false; pintar(); } }
+    q('.chip').onclick = alternar;
+    // Se cierra como cualquier ventanita de SAP: clic afuera (también dentro del marco de SAP GUI) o Escape.
+    document.addEventListener('pointerdown', function(ev){
+      var ruta = ev.composedPath(), el = avion && avion.getDomRef && avion.getDomRef();
+      if(ruta.indexOf(caja) === -1 && ruta.indexOf(el) === -1) cerrar();
+    }, true);
+    document.addEventListener('keydown', function(ev){ if(ev.key === 'Escape') cerrar(); }, true);
+    W.addEventListener('blur', function(){ setTimeout(function(){ if(document.activeElement && document.activeElement.tagName === 'IFRAME') cerrar(); }, 0); });
+    W.addEventListener('resize', function(){ if(abierto || !q('.chip').hidden) ubicar(); });
     q('.activo').onchange = function(e){ GM_setValue('activo', e.target.checked); pintar(); };
     q('.diag').onclick = function(){
       var ui5 = ''; try{ ui5 = W.sap.ui.version; }catch(e){}
@@ -357,7 +404,7 @@
     TIPOS.forEach(function(t){ GM_addValueChangeListener('estado_' + t.id, pintar); });
     GM_addValueChangeListener('mostrar', function(){ abierto = true; pintar(); });
     // El launchpad redibuja su página: si quita el panel, se vuelve a poner.
-    (function poner(){ if(document.documentElement && document.body && !caja.isConnected) document.documentElement.append(caja); setTimeout(poner, 1500); })();
+    (function poner(){ if(document.documentElement && document.body && !caja.isConnected) document.documentElement.append(caja); ponerAvion(); setTimeout(poner, 1500); })();
     pintar();
   }
 })();

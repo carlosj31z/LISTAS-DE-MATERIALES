@@ -1,6 +1,6 @@
 /* Prueba de punta a punta del envío desde SAP con un SAP de mentira: exporta, el script atrapa el
    archivo, lo entrega a la página y esta lo guarda en la base simulada.
-   Uso: node sap-simulado.js [fiori] [webgui] [direccion] [ajenos] [pocas] [corte] [sinsesion] [pasos]
+   Uso: node sap-simulado.js [fiori] [webgui] [direccion] [ajenos] [pocas] [corte] [sinsesion] [pasos] [avion]
    UI5=1.96.51 node sap-simulado.js fiori   → prueba con otra versión del exportador de Fiori. */
 const fs = require('fs'), path = require('path');
 const { RAIZ, APP, esperar, ok, correr, crearBase, servirPagina, ponerScriptSAP } = require('./comun');
@@ -100,5 +100,25 @@ correr({
     const m = await mundo(nav); await m.gui.fill('[id="M0:46"]', 'VALORPRIVADO'); await m.gui.press('[id="M0:46"]', 'Enter'); await m.gui.click('[id="M0:50"]'); await m.gui.click('#celda'); await esperar(300);
     const t = JSON.stringify(m.gm.pasos || []); ok('anota controles, nunca valores ni contenido', /Ejecutar \(F8\)/.test(t) && /M0:46/.test(t) && !/PRIVADO|1020|9999/.test(t), m.gm.pasos);
     const n = m.gm.pasos.length; await m.gui.evaluate(() => { document.title = 'Pedidos de compra'; }); await m.gui.click('[id="M0:50"]'); await esperar(200); ok('en otras pantallas no anota nada', m.gm.pasos.length === n);
+  },
+  async avion(nav){
+    const m = await mundo(nav), panel = () => m.sap.evaluate(() => { const c = document.getElementById('datos-maestros-sap'), p = c.shadowRoot.querySelector('.panel'), r = p.getBoundingClientRect(); return { abierto:!p.hidden, chip:!c.shadowRoot.querySelector('.chip').hidden, arriba:r.top, derecha:r.right, fondo:getComputedStyle(p).backgroundColor }; });
+    // Launchpad mínimo con las mismas funciones que usa el script; el ícono real solo se ve en SAP.
+    await m.sap.evaluate(() => {
+      const barra = document.createElement('div'); barra.style.cssText = 'position:fixed;top:0;right:60px;height:44px'; document.body.append(barra); window.agregados = [];
+      window.sap = { ui:{ require:() => ({ get:k => k === 'sapUiGroupContentBackground' ? '#29313a' : undefined }) }, ushell:{ Container:{ getRenderer:() => ({ addHeaderEndItem(tipo, p){
+        const b = document.createElement('button'); b.id = p.id; b.style.cssText = 'width:44px;height:44px'; b.onclick = p.press; barra.append(b); window.agregados.push(p.icon);
+        return { getDomRef:() => b, setTooltip(t){ b.title = t; }, setFloatingNumber(n){ b.dataset.n = n; } };
+      } }) } } };
+    });
+    await m.sap.waitForSelector('#datosMaestrosAvion'); await esperar(3500);
+    ok('un solo avión en el encabezado y sin botón flotante', await m.sap.evaluate(() => window.agregados.join() === 'sap-icon://paper-plane') && !(await panel()).chip);
+    await m.sap.click('#datosMaestrosAvion'); let p = await panel();
+    ok('el avión abre el panel debajo, dentro de la pantalla y con el tema de SAP', p.abierto && p.arriba >= 44 && p.arriba < 60 && p.derecha <= 1366 && p.fondo === 'rgb(41, 49, 58)', p);
+    await m.sap.click('#datosMaestrosAvion'); ok('otro clic lo cierra', !(await panel()).abierto);
+    await m.sap.click('#datosMaestrosAvion'); await m.gui.click('#celda'); await esperar(200); ok('clic dentro de SAP GUI lo cierra', !(await panel()).abierto);
+    await m.exportar(listas(40)); await m.fase('bom', 'confirmar'); await esperar(300);
+    ok('el número del avión avisa que falta una respuesta', await m.sap.evaluate(() => document.getElementById('datosMaestrosAvion').dataset.n === '1') && (await panel()).abierto);
+    ok('sin errores', !m.errores.length, m.errores);
   }
 });

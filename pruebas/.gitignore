@@ -1,0 +1,5 @@
+node_modules/
+package-lock.json
+# Perfil del Chrome de pruebas (lleva la sesion de SAP) y archivos que se capturan: nunca se suben.
+perfil-chrome/
+salida/

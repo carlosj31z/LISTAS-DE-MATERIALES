@@ -157,8 +157,16 @@ esperan `window.__auth.listo`.
 - "Copiar diagnóstico" entrega por qué vía salió cada archivo y qué controles se
   usaron en las pantallas de los cuatro reportes (nombre e id técnico), nunca los
   valores escritos ni el contenido. Sirve para ajustar el script sin entrar a SAP.
+- **Envío con un clic:** el avión del encabezado de SAP (agregado con la función
+  del propio launchpad) abre los cuatro reportes en marcos invisibles, dos a la
+  vez, llena los filtros, exporta y envía. Solo presiona los controles de la lista
+  `CONTROLES` y comprueba pantalla, id y nombre antes de cada clic; ante algo no
+  previsto detiene ese reporte y lo dice en el panel. Nunca graba ni imprime.
 - Al cambiarlo hay que **subir `@version`** para que Tampermonkey lo actualice
   solo.
+- Pruebas en `pruebas/` (no se publican): con SAP y base simulados
+  (`npm run simuladas`) y con un Chrome visible contra el SAP real
+  (`npm run sap`). El estado y lo que falta están en `pruebas/CONTINUAR.md`.
 
 ### Guardado en Supabase y fechas
 - Todas las cargas insertan con `window.__sbInsertAll(tabla, filas, onAvance)`:

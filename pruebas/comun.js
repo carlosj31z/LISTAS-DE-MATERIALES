@@ -85,6 +85,10 @@ async function atenderBase(ruta, base){
 }
 
 /* ---------- Página ---------- */
+function sesionPrueba(){
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url'), vence = Math.floor(Date.now() / 1000) + 36000;
+  return { access_token:b64({ alg:'HS256', typ:'JWT' }) + '.' + b64({ sub:'u1', exp:vence }) + '.x', token_type:'bearer', expires_in:36000, expires_at:vence, refresh_token:'r', user:{ id:'u1', aud:'authenticated', email:CORREO } };
+}
 async function servirPagina(ctx, base, { sesion = true } = {}){
   const huella = crypto.createHash('sha256').update(CORREO).digest('hex');
   await ctx.route(APP + '**', ruta => {
@@ -95,9 +99,8 @@ async function servirPagina(ctx, base, { sesion = true } = {}){
   });
   await ctx.route(/^https:\/\/[a-z0-9]+\.supabase\.co\//, ruta => atenderBase(ruta, base));
   if(!sesion) return;
-  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url'), vence = Math.floor(Date.now() / 1000) + 36000;
   await ctx.addInitScript(([app, s]) => { try{ if(location.href.indexOf(app) === 0 && !localStorage.getItem('sb-listas-sesion')) localStorage.setItem('sb-listas-sesion', s); }catch(e){} },
-    [APP, JSON.stringify({ access_token:b64({ alg:'HS256', typ:'JWT' }) + '.' + b64({ sub:'u1', exp:vence }) + '.x', token_type:'bearer', expires_in:36000, expires_at:vence, refresh_token:'r', user:{ id:'u1', aud:'authenticated', email:CORREO } })]);
+    [APP, JSON.stringify(sesionPrueba())]);
 }
 const esperarListo = p => p.waitForFunction(() => { const v = document.getElementById('globalLoadingOverlay'); return v && v.classList.contains('hidden') && window.MM_ROWS && window.MM_ROWS.length; }, null, { timeout:60000, polling:50 });
 
@@ -137,4 +140,4 @@ async function ponerScriptSAP(ctx, { alAbrir, alCambiar } = {}){
   return almacen;
 }
 
-module.exports = { RAIZ, APP, esperar, ok, correr, crearBase, servirPagina, esperarListo, ponerScriptSAP };
+module.exports = { RAIZ, APP, CORREO, sesionPrueba, esperar, ok, correr, crearBase, servirPagina, esperarListo, ponerScriptSAP };

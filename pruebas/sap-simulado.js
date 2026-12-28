@@ -1,10 +1,10 @@
 /* Prueba de punta a punta del envío desde SAP con un SAP de mentira: exporta, el script atrapa el
    archivo, lo entrega a la página y esta lo guarda en la base simulada.
    Uso: node sap-simulado.js [fiori] [webgui] [direccion] [ajenos] [pocas] [corte] [sinsesion] [pasos] [avion]
-        [unclic] [aviso] [impresora]
+        [unclic] [aviso] [impresora] [sesionlenta] [otrapestana] [turnos]
    UI5=1.96.51 node sap-simulado.js fiori   → prueba con otra versión del exportador de Fiori. */
 const fs = require('fs'), path = require('path');
-const { RAIZ, APP, esperar, ok, correr, crearBase, servirPagina, ponerScriptSAP } = require('./comun');
+const { RAIZ, APP, CORREO, sesionPrueba, esperar, ok, correr, crearBase, servirPagina, ponerScriptSAP } = require('./comun');
 const { guiFalsa, versionesFalsa } = require('./sap-falso');
 const XLSX = require(path.join(RAIZ, 'vendor/xlsx-0.20.1.full.min.js'));
 const SAP = 'https://sap.prueba.test/sap/bc/', GUI = '/sap/bc/gui/sap/its/webgui';
@@ -71,7 +71,8 @@ correr({
     const r = await Promise.all(['mm', 'bom', 'comp'].map(id => m.fase(id, ['listo', 'error'])));
     ok('enlace, marco oculto y ventana: los tres se cargan', r.every(e => e.fase === 'listo'), r);
     ok('la base quedó con lo nuevo', m.base.tablas.mm_materiales.length === 2700 && m.base.tablas.mm_bom.length === 1500 && m.base.tablas.mm_bom_componentes.length === 3400);
-    ok('cada archivo se pidió a SAP una sola vez', [A, B, C].every(k => m.pedidos[k] === 1), m.pedidos); ok('no quedan archivos en el almacén', !Object.keys(m.gm).some(k => k.startsWith('envio_')));
+    ok('cada archivo se pidió a SAP una sola vez', [A, B, C].every(k => m.pedidos[k] === 1), m.pedidos); await esperar(300); // se borran justo después de avisar
+    ok('no quedan archivos en el almacén', !Object.keys(m.gm).some(k => k.startsWith('envio_')));
   },
   async direccion(nav){
     const D = GUI + '/download/d.xlsx', Z = GUI + '/export/pagina', m = await mundo(nav, { archivos:{ [D]:componentes(3400) } });
@@ -103,6 +104,32 @@ correr({
     const p = await m.ctx.newPage(); await p.goto(APP); await esperar(500); await m.fase('mm', 'listo'); ok('pestaña cerrada a medias: al reabrir termina sola', m.base.tablas.mm_materiales.length === 2700, m.base.tablas.mm_materiales.length);
   },
   async sinsesion(nav){ const m = await mundo(nav, { sesion:false }); await m.exportar(maestro(2700)); await m.fase('mm', 'login'); ok('sin iniciar sesión en la página: avisa y no escribe', !m.base.escrituras); },
+  async sesionlenta(nav){
+    // Sesión guardada pero vencida, que Supabase tarda en renovar: no hay que pedirle a la persona que entre.
+    const m = await mundo(nav, { sesion:false }), fases = new Set(); let renovada = 0;
+    await m.ctx.route(/supabase\.co\/auth\/v1\/token/, async r => { renovada++; await esperar(5000); await r.fulfill({ headers:{ 'access-control-allow-origin':'*', 'access-control-allow-headers':'*' }, contentType:'application/json', body:r.request().method() === 'OPTIONS' ? '' : JSON.stringify(sesionPrueba()) }).catch(() => {}); });
+    await m.ctx.addInitScript(([app, s]) => { if(location.href.indexOf(app) === 0 && !localStorage.getItem('sb-listas-sesion')) localStorage.setItem('sb-listas-sesion', s); }, [APP, JSON.stringify({ ...sesionPrueba(), expires_at:1000 })]);
+    const mirar = setInterval(() => fases.add((m.gm.estado_mm || {}).fase), 50);
+    await m.exportar(maestro(2700)); const e = await m.fase('mm', ['listo', 'error']); clearInterval(mirar);
+    ok('sesión lenta en renovarse: carga sin pedir que inicie sesión', renovada > 0 && e.fase === 'listo' && !fases.has('login'), [renovada, e, [...fases]]);
+  },
+  async turnos(nav){
+    const m = await mundo(nav), total = () => m.sap.evaluate(() => document.getElementById('datos-maestros-sap').shadowRoot.querySelector('.total').textContent);
+    m.base.lento = 700; const t0 = Date.now() - 1000; await m.exportar(maestro(2700)); await m.fase('mm', 'guardando');
+    await m.exportar(versiones(1000)); const e = await m.fase('vfab', ['cola', 'login', 'listo']);
+    ok('mientras se guarda otro reporte dice que espera su turno, no que inicie sesión', e.fase === 'cola', e);
+    await m.sap.evaluate(t => window.__gmPoner('corrida', { t:Date.now(), inicio:t, fin:Date.now(), reportes:{} }), t0); await esperar(200);
+    const antes = await total(); m.base.lento = 0; const fin = await Promise.all(['mm', 'vfab'].map(id => m.fase(id, ['listo', 'error']))); await esperar(300);
+    ok('"Último envío" sale solo cuando todo quedó guardado', /Falta guardarlos/.test(antes) && /^Último envío/.test(await total()) && fin.every(x => x.fase === 'listo'), [antes, await total(), fin]);
+    ok('no abre una segunda pestaña', m.abiertas === 1, m.abiertas);
+  },
+  async otrapestana(nav){
+    const m = await mundo(nav, { sesion:false });
+    await m.ctx.route(/supabase\.co\/auth\/v1\/token/, r => r.fulfill({ headers:{ 'access-control-allow-origin':'*', 'access-control-allow-headers':'*' }, contentType:'application/json', body:r.request().method() === 'OPTIONS' ? '' : JSON.stringify(sesionPrueba()) }));
+    await m.exportar(maestro(2700)); await m.fase('mm', 'login');
+    const p = await m.ctx.newPage(); await p.goto(APP); await p.fill('#loginCorreo', CORREO); await p.fill('#loginClave', 'x'); await p.click('#loginBtn');
+    ok('si inicia sesión en otra pestaña de Datos Maestros, la que esperaba entra sola y carga', (await m.fase('mm', ['listo', 'error'])).fase === 'listo' && m.base.tablas.mm_materiales.length === 2700);
+  },
   async pasos(nav){
     const m = await mundo(nav); await m.gui.fill('[id="M0:46"]', 'VALORPRIVADO'); await m.gui.press('[id="M0:46"]', 'Enter'); await m.gui.click('[id="M0:50"]'); await m.gui.click('#celda'); await esperar(300);
     const t = JSON.stringify(m.gm.pasos || []); ok('anota controles, nunca valores ni contenido', /Ejecutar \(F8\)/.test(t) && /M0:46/.test(t) && !/PRIVADO|1020|9999/.test(t), m.gm.pasos);

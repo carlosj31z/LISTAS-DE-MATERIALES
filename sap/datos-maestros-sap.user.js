@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Datos Maestros · Enviar desde SAP
 // @namespace    datos-maestros
-// @version      1.4.0
+// @version      1.4.1
 // @description  Al exportar un reporte en SAP Fiori, lo envía solo a Datos Maestros: sin guardar el archivo ni volver a cargarlo.
 // @match        *://*/sap/bc/*
 // @match        https://listas-de-materiales.vercel.app/*
@@ -42,6 +42,8 @@
     { id:'comp', nombre:'Componentes',              donde:'CEWB · área SAP_ITEM · centro 1020 a 1021' },
     { id:'vfab', nombre:'Versiones de Fabricación', donde:'Gestión versiones producción · Ir · botón de exportar' }
   ];
+  // Fases de un archivo que ya salió de SAP y todavía no termina de guardarse.
+  var EN_CAMINO = ['enviado', 'recibido', 'cola', 'login', 'guardando'];
   function tipo(id){ return TIPOS.filter(function(t){ return t.id === id; })[0]; }
   function n(x){ return Number(x || 0).toLocaleString('es-PE'); }
   function esperar(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
@@ -66,19 +68,24 @@
         GM_addValueChangeListener('envio_' + t.id, function(_, antes, envio){ if(envio) recibir(t.id, envio); });
         // Lo que quedó a medias porque se cerró la pestaña se retoma al volver a abrirla.
         var envio = GM_getValue('envio_' + t.id), e = GM_getValue('estado_' + t.id) || {};
-        if(envio && (e.n !== envio.n || ['enviado', 'recibido', 'login', 'guardando'].indexOf(e.fase) !== -1)) recibir(t.id, envio);
+        if(envio && (e.n !== envio.n || EN_CAMINO.indexOf(e.fase) !== -1)) recibir(t.id, envio);
       });
       return new Promise(function(){});
     });
 
+    var enTurno = 0; // la página guarda de a un archivo por vez
     async function recibir(id, envio){
       // Si mientras tanto se exportó otra vez el mismo reporte, manda el más nuevo.
       function vigente(){ var v = GM_getValue('envio_' + id); return !v || v.n === envio.n; }
       function avisar(fase, mas){ if(vigente()) estado(id, Object.assign({ n:envio.n, fase:fase, filas:envio.filas }, mas)); }
+      var contado = false;
       avisar('recibido');
       try{
-        await Promise.race([W.__auth.listo, esperar(2500)]);
-        if(!W.__auth.usuario()) avisar('login');
+        // Comprobar la sesión puede tardar en una pestaña de fondo: solo se pide si la página la está pidiendo.
+        while(!W.__auth.usuario() && !(W.__auth.pideSesion && W.__auth.pideSesion())) await esperar(200);
+        if(!W.__auth.usuario()){ avisar('login'); await W.__auth.listo; avisar('recibido'); }
+        if(enTurno) avisar('cola');
+        enTurno++; contado = true;
         var datos = await (await fetch(envio.datos)).arrayBuffer();
         var forzar = false;
         while(true){
@@ -92,6 +99,7 @@
         avisar('listo', { filas:r.filas });
         if(vigente()) GM_deleteValue('envio_' + id);
       }catch(e){ avisar('error', { texto:String(e && e.message || e) }); }
+      finally{ if(contado) enTurno--; }
     }
     function respuesta(id, num){
       return new Promise(function(ok){
@@ -177,9 +185,11 @@
     }
     async function abrirSiNadieRecibe(id, num){
       await esperar(2500);
-      var e = GM_getValue('estado_' + id) || {};
+      function sinRecibir(){ var e = GM_getValue('estado_' + id) || {}; return e.n === num && e.fase === 'enviado'; }
+      // Si la página está ocupada con otro reporte puede tardar en contestar: no se abre otra.
+      while(sinRecibir() && TIPOS.some(function(t){ var e = GM_getValue('estado_' + t.id) || {}; return ['recibido', 'cola', 'guardando'].indexOf(e.fase) !== -1 && Date.now() - e.t < 90000; })) await esperar(2000);
       // Nadie lo recibió: se abre Datos Maestros en segundo plano, sin quitar SAP de la vista.
-      if(e.n === num && e.fase === 'enviado' && Date.now() - ultimaApertura > 20000){ ultimaApertura = Date.now(); GM_openInTab(APP, { active:false, insert:true }); }
+      if(sinRecibir() && Date.now() - ultimaApertura > 20000){ ultimaApertura = Date.now(); GM_openInTab(APP, { active:false, insert:true }); }
     }
 
     /* Decide qué hacer con un archivo a punto de descargarse. normal() lo deja seguir su curso. */
@@ -581,7 +591,8 @@
       switch(e.fase){
         case 'enviado':   return ['curso', 'Enviando ' + n(e.filas) + ' filas…'];
         case 'recibido':  return ['curso', 'Recibido. Abriendo los datos guardados…'];
-        case 'login':     return ['curso', 'Inicia sesión en la pestaña de Datos Maestros para continuar.'];
+        case 'cola':      return ['curso', 'Recibido. Se guarda apenas termine el reporte anterior.'];
+        case 'login':     return ['curso', 'El Excel ya salió de SAP. Inicia sesión en Datos Maestros y se carga solo.'];
         case 'guardando': return ['curso', (e.texto || 'Guardando…') + ' No cierres la pestaña de Datos Maestros.'];
         case 'confirmar': return ['mal', 'Este export trae ' + n(e.filas) + ' filas y lo guardado tiene ' + n(e.guardadas) + '. ¿Quedó algún filtro puesto?'];
         case 'listo':     return ['ok', '✓ ' + n(e.filas) + ' filas cargadas, ' + hora(e.t)];
@@ -593,7 +604,10 @@
     function texto(etiqueta, clase, t){ var el = document.createElement(etiqueta); el.className = clase; el.textContent = t; return el; }
     function total(){
       var c = clic.corrida();
-      q('.total').textContent = clic.enCurso() ? 'Sacando los reportes: ' + duracion(Date.now() - c.inicio) : c.fin && c.fin > c.inicio ? 'Último envío: ' + hora(c.fin) + ', en ' + duracion(c.fin - c.inicio) : '';
+      // El envío termina cuando el último archivo queda guardado, no cuando sale de SAP.
+      var suyos = TIPOS.map(function(t){ return GM_getValue('estado_' + t.id) || {}; }).filter(function(e){ return e.n >= c.inicio && e.n <= c.fin; });
+      var falta = suyos.some(function(e){ return EN_CAMINO.indexOf(e.fase) !== -1 || e.fase === 'confirmar'; }), fin = suyos.reduce(function(m, e){ return Math.max(m, e.t); }, c.fin || 0);
+      q('.total').textContent = clic.enCurso() ? 'Sacando los reportes: ' + duracion(Date.now() - c.inicio) : !(c.fin > c.inicio) ? '' : falta ? 'Los reportes ya salieron de SAP. Falta guardarlos.' : 'Último envío: ' + hora(fin) + ', en ' + duracion(fin - c.inicio);
     }
     function pintar(){
       var filas = q('.filas'), fases = []; filas.textContent = '';
@@ -607,6 +621,7 @@
           boton('No reemplazar', '', function(){ GM_setValue('respuesta_' + t.id, { n:e.n, si:false }); });
           boton('Reemplazar igual', 'si', function(){ GM_setValue('respuesta_' + t.id, { n:e.n, si:true }); });
         }
+        if(e.fase === 'login') boton('Abrir Datos Maestros', 'si', function(){ GM_openInTab(APP, { active:true, insert:true }); });
         if(e.fase === 'error') boton('Reintentar', 'si', function(){ envio = GM_getValue('envio_' + t.id); if(envio) enviar(t.id, envio.nombre, envio.datos, envio.filas); });
         if(['error', 'cancelado', 'login', 'enviado'].indexOf(e.fase) !== -1) boton('Guardar el Excel', '', async function(){ envio = GM_getValue('envio_' + t.id); if(envio) guardar(await (await fetch(envio.datos)).blob(), envio.nombre); });
         if(acc.children.length) f.append(acc);
@@ -621,7 +636,7 @@
         // El número rojo, como el de la campana, dice cuántos reportes esperan algo de la persona.
         var pendientes = fases.filter(function(f){ return ['error', 'confirmar', 'login', 'sap'].indexOf(f) !== -1; }).length;
         if(avion.setFloatingNumber) avion.setFloatingNumber(pendientes);
-        avion.setTooltip(TITULO + (!si ? ' (envío automático apagado)' : hay(['enviado', 'recibido', 'guardando', 'sacando']) ? ' (enviando…)' : ''));
+        avion.setTooltip(TITULO + (!si ? ' (envío automático apagado)' : hay(['enviado', 'recibido', 'cola', 'guardando', 'sacando']) ? ' (enviando…)' : ''));
       }
       q('.panel').hidden = !abierto;
       if(abierto){ colores(); ubicar(); }
@@ -661,7 +676,7 @@
     // El avión envía los cuatro. Si hay un envío en curso, algo por responder o uno recién hecho, solo muestra el panel.
     function clicAvion(){
       alternar(); if(!abierto || clic.enCurso()) return;
-      var ocupado = TIPOS.some(function(t){ var e = GM_getValue('estado_' + t.id) || {}; return ['enviado', 'recibido', 'guardando', 'confirmar', 'login', 'error'].indexOf(e.fase) !== -1 && Date.now() - e.t < 3600000; });
+      var ocupado = TIPOS.some(function(t){ var e = GM_getValue('estado_' + t.id) || {}; return EN_CAMINO.concat('confirmar', 'error').indexOf(e.fase) !== -1 && Date.now() - e.t < 3600000; });
       if(!ocupado && Date.now() - (clic.corrida().fin || 0) > 600000) clic.iniciar(TIPOS.map(function(t){ return t.id; }));
     }
     q('.lanzar').onclick = function(){ if(clic.enCurso()) clic.detener(); else clic.iniciar(TIPOS.map(function(t){ return t.id; })); };

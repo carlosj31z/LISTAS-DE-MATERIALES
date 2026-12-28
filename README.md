@@ -151,7 +151,9 @@ esperan `window.__auth.listo`.
   cambian las columnas exigidas en una carga, revisar `reconocer()` en el script.
 - Si el export trae menos del 80 % de las filas guardadas, no se reemplaza nada
   hasta confirmarlo en el panel de SAP. Un envío interrumpido (pestaña cerrada)
-  se retoma al volver a abrir la página.
+  se retoma al volver a abrir la página. Se guarda de a un archivo por vez; los
+  demás esperan su turno. "Inicia sesión" sale solo si la página lo está pidiendo
+  (`__auth.pideSesion()`), no mientras comprueba la sesión.
 - No lleva claves, contraseñas ni el nombre del servidor de SAP (se activa en
   cualquier dirección `/sap/bc/`). Los formularios de SAP nunca se repiten.
 - "Copiar diagnóstico" entrega por qué vía salió cada archivo y qué controles se

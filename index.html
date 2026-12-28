@@ -3362,13 +3362,19 @@ function formatFechaHoraCorta(d){
   })();
 
   // Si la sesión se cierra en otra pestaña (o vence), esta vuelve al inicio de sesión.
-  if(auth) auth.onAuthStateChange(function(evento){
+  if(auth) auth.onAuthStateChange(function(evento, sesion){
     if(evento === 'SIGNED_OUT' && sesionActual) location.reload();
+    // Y si se inicia en otra pestaña, esta entra sola. (Fuera del aviso: ahí Supabase tiene la sesión tomada.)
+    if(evento === 'SIGNED_IN' && sesion && !sesionActual) setTimeout(async function(){
+      if(await correoPermitido(sesion.user && sesion.user.email) && !sesionActual) abrirApp(sesion);
+    }, 0);
   });
 
   window.__auth = {
     listo: listo,
     cerrarSesion: cerrarSesion,
+    // true solo cuando ya se comprobó que no hay sesión y se está pidiendo el correo y la contraseña.
+    pideSesion: function(){ return !sesionActual && !form.hidden; },
     usuario: function(){ return sesionActual && sesionActual.user ? sesionActual.user.email : ''; }
   };
 })();

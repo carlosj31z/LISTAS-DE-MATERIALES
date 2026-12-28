@@ -1,9 +1,11 @@
 /* Prueba de punta a punta del envío desde SAP con un SAP de mentira: exporta, el script atrapa el
    archivo, lo entrega a la página y esta lo guarda en la base simulada.
    Uso: node sap-simulado.js [fiori] [webgui] [direccion] [ajenos] [pocas] [corte] [sinsesion] [pasos] [avion]
+        [unclic] [aviso] [impresora]
    UI5=1.96.51 node sap-simulado.js fiori   → prueba con otra versión del exportador de Fiori. */
 const fs = require('fs'), path = require('path');
 const { RAIZ, APP, esperar, ok, correr, crearBase, servirPagina, ponerScriptSAP } = require('./comun');
+const { guiFalsa, versionesFalsa } = require('./sap-falso');
 const XLSX = require(path.join(RAIZ, 'vendor/xlsx-0.20.1.full.min.js'));
 const SAP = 'https://sap.prueba.test/sap/bc/', GUI = '/sap/bc/gui/sap/its/webgui';
 const TIPO = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -16,6 +18,7 @@ function excel(n, fila){
 const maestro = n => excel(n, i => ({ Material:String(5000000000 + i), 'Texto Material':'NUEVO ' + i, 'Tipo material':'ZSEB', 'Nro. antiguo de material':'' }));
 const listas = n => excel(n, i => ({ Material:String(5000000000 + i), 'Centro-instalación':'1020', 'Lista mat.alternat.':'1', 'Utilización LMat':'1', 'Creado el':45580 }));
 const componentes = n => excel(n, i => ({ Material:String(5000000000 + i % 700), 'Lista mat.alternat.':'1', Componente:String(5000001000 + i), 'Núm.posición':String(i), 'Relevancia p.fabr.':'X' }));
+const versiones = n => excel(n, i => ({ Material:String(5000000000 + i), Centro:'1020', 'Versión fabricación':'0001', 'Status de bloqueo':'', 'Lista mat.alternat.':'1', 'Utilización LMat':'1' }));
 const otroReporte = () => excel(1, () => ({ Pedido:1, Proveedor:'X' }));
 
 async function mundo(nav, { sesion = true, archivos = {} } = {}){
@@ -26,12 +29,16 @@ async function mundo(nav, { sesion = true, archivos = {} } = {}){
   await ctx.route(url => url.hostname === 'sap.prueba.test' && url.pathname !== '/__gm__', ruta => {
     const u = new URL(ruta.request().url()); m.pedidos[u.pathname] = (m.pedidos[u.pathname] || 0) + 1;
     if(archivos[u.pathname]) return ruta.fulfill({ headers:{ 'content-type':TIPO, 'content-disposition':'attachment; filename="export.xlsx"' }, body:archivos[u.pathname] });
+    // Los marcos del envío con un clic se reconocen por estos parámetros; el resto sigue con la pantalla fija.
+    const falsa = u.searchParams.has('~nosplash') ? guiFalsa : u.searchParams.get('sap-language') === 'ES' ? versionesFalsa : null;
+    if(falsa) return ruta.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html><title></title><body><script>(' + falsa + ')()</script>' });
     return ruta.fulfill({ contentType:'text/html; charset=utf-8', body: u.pathname.includes('ui2/flp')
       ? '<!doctype html><title>Página de inicio</title><body><iframe style="width:900px;height:300px" src="' + GUI + ';~sid=ABC?~transaction=CEWB"></iframe>'
       : '<!doctype html><title>EWB: Criterios</title><body><label for="M0:46">Centro 1020</label><input id="M0:46"><div id="M0:50" role="button" title="Ejecutar (F8)">Ejecutar</div><p id="celda">5000009999 DATO PRIVADO</p>' });
   });
   ctx.on('page', p => { p.on('pageerror', e => m.errores.push(e.message)); p.on('download', async d => m.descargas.push([d.suggestedFilename(), fs.statSync(await d.path()).size])); });
   m.sap = await ctx.newPage(); await m.sap.goto(SAP + 'ui2/flp?sap-client=300#Shell-home');
+  await m.sap.waitForSelector('#datos-maestros-sap', { state:'attached' });
   m.gui = m.sap.frames().find(f => f.url().includes('webgui'));
   m.fase = async (id, fases, ms = 30000) => {
     for(const fin = Date.now() + ms; Date.now() < fin; await esperar(100)){ const e = m.gm['estado_' + id]; if(e && [].concat(fases).includes(e.fase)) return e; }
@@ -112,6 +119,8 @@ correr({
       } }) } } };
     });
     await m.sap.waitForSelector('#datosMaestrosAvion'); await esperar(3500);
+    // Con un envío recién terminado, el avión solo muestra el panel.
+    await m.sap.evaluate(() => window.__gmPoner('corrida', { t:Date.now(), inicio:Date.now() - 5000, fin:Date.now(), reportes:{} })); await esperar(200);
     ok('un solo avión en el encabezado y sin botón flotante', await m.sap.evaluate(() => window.agregados.join() === 'sap-icon://paper-plane') && !(await panel()).chip);
     await m.sap.click('#datosMaestrosAvion'); let p = await panel();
     ok('el avión abre el panel debajo, dentro de la pantalla y con el tema de SAP', p.abierto && p.arriba >= 44 && p.arriba < 60 && p.derecha <= 1366 && p.fondo === 'rgb(41, 49, 58)', p);
@@ -120,5 +129,41 @@ correr({
     await m.exportar(listas(40)); await m.fase('bom', 'confirmar'); await esperar(300);
     ok('el número del avión avisa que falta una respuesta', await m.sap.evaluate(() => document.getElementById('datosMaestrosAvion').dataset.n === '1') && (await panel()).abierto);
     ok('sin errores', !m.errores.length, m.errores);
+  },
+  async unclic(nav){
+    const D = GUI + '/download/', m = await mundo(nav, { archivos:{ [D + 'ZGMMT_MIF_0001.xlsx']:maestro(2700), [D + 'SAP_BOM.xlsx']:listas(1500), [D + 'SAP_ITEM.xlsx']:componentes(3400), [D + 'vfab.xlsx']:versiones(1000) } });
+    let tope = 0; const mirar = setInterval(() => m.sap.evaluate(() => window.sesiones || 0).then(n => { tope = Math.max(tope, n); }, () => {}), 60);
+    await m.sap.evaluate(() => { const i = document.createElement('input'); i.id = 'mio'; document.body.append(i); i.focus(); });
+    await m.boton('Enviar los cuatro'); await esperar(300); await m.boton('Detener').catch(() => {}); await esperar(1200);
+    ok('Detener corta el envío y cierra los marcos', await m.sap.evaluate(() => !document.querySelector('[id^="datos-maestros-marco-"]')) && !m.gm.corrida.activa && ['mm', 'bom', 'comp', 'vfab'].every(id => m.gm.corrida.reportes[id].fase === 'detenido'), m.gm.corrida);
+    await m.sap.evaluate(() => { window.hechos = []; }); await m.boton('Enviar los cuatro');
+    // Un marco invisible que igual se queda con el teclado: se devuelve.
+    await esperar(400); await m.sap.evaluate(() => { document.querySelector('[id^="datos-maestros-marco-"]').focus(); }); await esperar(300);
+    ok('si un marco toma el teclado, lo devuelve', await m.sap.evaluate(() => document.activeElement.id === 'mio'));
+    const r = await Promise.all(['mm', 'bom', 'comp', 'vfab'].map(id => m.fase(id, ['listo', 'error'], 25000).catch(e => ({ fase:e.message, corrida:m.gm.corrida })))); await esperar(500); clearInterval(mirar);
+    const hechos = await m.sap.evaluate(() => window.hechos);
+    ok('un clic: los cuatro reportes se cargan', r.every(e => e.fase === 'listo') && m.base.tablas.mm_materiales.length === 2700 && m.base.tablas.mm_bom.length === 1500 && m.base.tablas.mm_bom_componentes.length === 3400 && m.base.tablas.mm_vfab.length === 1000, [r, hechos]);
+    ok('con los filtros correctos', hechos.filter(h => h === 'centros 1020-1021').length === 2 && hechos.includes('tipos ZTER,ZTMM,ZSEB,ZMER,ZMPR,ZMEE'), hechos);
+    ok('nunca graba, imprime ni carga objetos', !hechos.some(h => /IMPRIMI|btn\[11\]|CEWB\|.*M0:48::btn\[8\]/.test(h)), hechos);
+    ok('no más de dos sesiones de SAP a la vez y todas cerradas', tope <= 2 && await m.sap.evaluate(() => window.sesiones === 0 && !document.querySelector('[id^="datos-maestros-marco-"]')), tope);
+    ok('no le quita el cursor a la persona ni descarga nada', await m.sap.evaluate(() => document.activeElement.id === 'mio') && !m.descargas.length, m.descargas);
+    ok('sin errores', !m.errores.length, m.errores);
+  },
+  async aviso(nav){
+    const m = await mundo(nav, { archivos:{ [GUI + '/download/SAP_BOM.xlsx']:listas(1500) } }); await m.sap.evaluate(() => { window.falla = 'aviso'; }); await m.boton('Enviar los cuatro');
+    for(let i = 0; i < 100 && !(m.gm.corrida && ['bom', 'comp'].every(id => m.gm.corrida.reportes[id].fase === 'error')); i++) await esperar(200);
+    const c = m.gm.corrida.reportes, h = await m.sap.evaluate(() => window.hechos);
+    ok('ventana no prevista: detiene ese reporte y dice cuál', /Bloquear objetos/.test(c.bom.texto) && /Bloquear objetos/.test(c.comp.texto), c);
+    ok('y no presiona nada en ella', h.filter(x => /btn\[0\]/.test(x) && /Criterios/.test(x)).length === 0, h); await m.boton('Detener').catch(() => {});
+    for(let i = 0; i < 50 && m.gm.corrida.activa; i++) await esperar(200);
+    await m.sap.evaluate(() => { window.falla = ''; window.hechos = []; const s = document.getElementById('datos-maestros-sap').shadowRoot; [...s.querySelectorAll('.fila')].find(f => /SAP_BOM/.test(f.textContent)).querySelector('.acc .si').click(); });
+    const e = await m.fase('bom', ['listo', 'error'], 15000), h2 = await m.sap.evaluate(() => window.hechos);
+    ok('Reintentar saca solo ese reporte', e.fase === 'listo' && m.base.tablas.mm_bom.length === 1500 && h2.filter(x => /^centros/.test(x)).length === 1 && !h2.some(x => /^ZGMMT/.test(x)), [e, h2]);
+  },
+  async impresora(nav){
+    const m = await mundo(nav); await m.sap.evaluate(() => { window.falla = 'vista'; }); await m.boton('Enviar los cuatro');
+    for(let i = 0; i < 100 && !(m.gm.corrida && ['bom', 'comp'].every(id => m.gm.corrida.reportes[id].fase === 'error')); i++) await esperar(200);
+    const c = m.gm.corrida.reportes, h = await m.sap.evaluate(() => window.hechos);
+    ok('en la vista previa no presiona la impresora: se detiene', c.bom.fase === 'error' && c.comp.fase === 'error' && !h.includes('IMPRIMIÓ') && !h.some(x => /btn\[86\]/.test(x)), [c, h]); await m.boton('Detener').catch(() => {});
   }
 });

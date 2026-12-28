@@ -18,7 +18,14 @@ function ok(nombre, bien, detalle){
 // Corre las pruebas pedidas en la línea de comandos (o todas) a la vez, cada una en su contexto.
 async function correr(pruebas){
   const { chromium } = require('playwright');
-  const navegador = await chromium.launch(), pedidas = process.argv.slice(2);
+  // El navegador de Playwright si está; si no, el Chrome o Edge ya instalado.
+  let navegador = null;
+  for(const channel of [undefined, 'chrome', 'msedge']){
+    try{ navegador = await chromium.launch({ channel }); break; }
+    catch(e){ if(!/Executable doesn't exist|is not found at|is not installed/i.test(e.message)) throw e; }
+  }
+  if(!navegador) throw new Error('No encontré Chrome ni Edge en este equipo.');
+  const pedidas = process.argv.slice(2);
   await Promise.all((pedidas.length ? pedidas : Object.keys(pruebas)).map(k =>
     pruebas[k](navegador).catch(e => ok(k, false, e.message.slice(0, 400)))));
   await navegador.close();

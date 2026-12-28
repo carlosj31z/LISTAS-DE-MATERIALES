@@ -20,18 +20,19 @@ llene los filtros y exporte solo.
 
 - `sap/datos-maestros-sap.user.js` y `window.__recibirDeSAP` en `index.html` están hechos y probados
   con un SAP simulado, y Versiones con el exportador real de Fiori (UI5 1.71 a 1.154).
-- **Nunca se ha probado en el SAP real.** Maestro, Listas y Componentes salen de SAP GUI para HTML
-  (un marco `/sap/bc/gui/sap/its/webgui`) y no se sabe por qué vía entrega el archivo. El script
-  cubre enlace, blob, marco oculto, ventana, cambio de dirección y guardado en carpeta. Un formulario
-  solo se anota, porque repetirlo podría ejecutar algo dos veces en SAP.
+- **Probado en el SAP real, con la base simulada:** los cuatro reportes exportados a mano se atrapan
+  sin descargarse. Maestro, Listas y Componentes salen por una ventana; Versiones, por un enlace.
+- CEWB se exporta así: el icono de impresora del resumen pasa a la vista de lista y ahí está "Hoja de
+  cálculo". En esa vista previa la impresora sí imprimiría: el script no la presiona ahí.
+- **Envío con un clic** (`envioUnClic`): el avión del encabezado abre los cuatro reportes en marcos
+  invisibles, dos a la vez. Los controles que puede presionar están en `CONTROLES`, con su id, nombre
+  y pantalla. Ante una pantalla o un aviso no previsto, detiene ese reporte y dice qué apareció.
+- El marco mide 2400 px de ancho porque, si es angosto, SAP esconde botones como "Posiciones".
 
 ## Qué falta
 
-1. Exportar los cuatro reportes en el SAP real y ver el diagnóstico. En `eventos` está cada archivo
-   y por dónde salió; en `noAtrapadas` y `adjuntos`, lo que se escapó.
-2. Si alguno se escapó, agregar esa vía al script, con su caso en `sap-simulado.js`.
-3. Comparar un archivo atrapado con el mismo export hecho a mano: deben tener las mismas columnas.
-4. Con `pasos` (nombre e id de cada control usado), automatizar filtros y exportación.
+1. Usarlo en el Tampermonkey de la persona, con la página y la base reales.
+2. Si SAP cambia el id o el nombre de un control, el panel lo dice: corregirlo en `CONTROLES`.
 
 ## Cómo probar en el SAP real
 
